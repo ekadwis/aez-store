@@ -1,0 +1,20 @@
+{
+  "name": "zippy-store-bot",
+  "version": "1.0.0",
+  "description": "WhatsApp Catalog Bot for Zippy Store",
+  "main": "bot.js",
+  "scripts": {
+    "start": "node bot.js",
+    "dev": "node --watch bot.js"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "^6.7.9",
+    "pino": "^8.21.0",
+    "qrcode-terminal": "^0.12.0"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "author": "Zippy Store",
+  "license": "ISC"
+}
