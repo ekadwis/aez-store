@@ -56,7 +56,7 @@ const GIST_ID    = process.env.GIST_ID    || CONFIG.gistId    || "";
 const GIST_FILE  = "data.json"; // nama file di dalam Gist
 
 // ─── Data produk ──────────────────────────────────────────────────────────────
-let data = { commands: {}, storeName: "AVEZ STORE", headerText: "" };
+let data = { commands: {}, storeName: "AVEZ STORE", headerText: "", welcomeText: "" };
 if (fs.existsSync(DATA_PATH)) {
   try {
     data = { ...data, ...JSON.parse(fs.readFileSync(DATA_PATH, "utf8")) };
@@ -64,9 +64,10 @@ if (fs.existsSync(DATA_PATH)) {
     console.log("⚠️  data.json rusak, pakai default kosong.");
   }
 }
-if (!data.commands)  data.commands  = {};
-if (!data.storeName) data.storeName = "AVEZ STORE";
+if (!data.commands)   data.commands   = {};
+if (!data.storeName)  data.storeName  = "AVEZ STORE";
 if (!data.headerText) data.headerText = "";
+if (data.welcomeText === undefined) data.welcomeText = "";
 
 function saveData() {
   fs.writeFileSync(DATA_PATH, JSON.stringify(data, null, 2));
@@ -142,6 +143,37 @@ async function restoreFromGist() {
     console.log("⚠️  Gagal restore dari Gist:", e.message);
     return false;
   }
+}
+
+/* =====================================================================
+ *  DEFAULT WELCOME MESSAGE
+ * ===================================================================== */
+const DEFAULT_WELCOME =
+  `𐙚 𝗪𝗘𝗟𝗖𝗢𝗠𝗘 𝗧𝗢 𝗢𝗨𝗥 𝗚𝗥𝗢𝗨𝗣 𐙚\n` +
+  `\n` +
+  `˚₊‧꒰ა ♡ ໒꒱ ‧₊˚\n` +
+  `𝗛𝗮𝗶𝗶 𝗯𝗲𝘀𝘁𝗶𝗲 {member}, 𝘄𝗲𝗹𝗰𝗼𝗺𝗲 𝘆𝗮𝗮! 🦢💌\n` +
+  `Makasih sudah join ke grup ini ‹𝟹\n` +
+  `\n` +
+  `Di sini tersedia premium apps & berbagai layanan dengan harga ramah di kantong, mulai dari 1K aja! 🎀✨\n` +
+  `\n` +
+  `╭────────── 𐙚 𝗖𝗔𝗥𝗔 𝗢𝗥𝗗𝗘𝗥 𐙚 ──────────╮\n` +
+  `│ ♡ Mau lihat & beli produk? Ketik LIST\n` +
+  `│ ♡ Mau melakukan pembayaran? Ketik PAY AMI\n` +
+  `│ ♡ Jangan lupa cek catalogue & pricelist\n` +
+  `│ ♡ Wajib tanya stok sebelum order\n` +
+  `╰────────────────────────────────╯\n` +
+  `\n` +
+  `𐚁 Wajib baca rules / ketentuan grup sebelum order\n` +
+  `𐚁 Order dengan format yang jelas yaa 💬\n` +
+  `\n` +
+  `₊˚⊹♡ Semoga betah dan happy shopping di sini! ♡⊹˚₊\n` +
+  `˚˖𓍢ִ໋🦢 𝗺𝘂𝗿𝗮𝗵 • 𝗮𝗺𝗮𝗻 • 𝗽𝗿𝗼𝘀𝗲𝘀 𝗻𝘆𝗮𝗺𝗮𝗻`;
+
+function buildWelcome(memberJid) {
+  const sNum = digits(memberJid);
+  const template = (data.welcomeText && data.welcomeText.trim()) ? data.welcomeText : DEFAULT_WELCOME;
+  return template.replace(/\{member\}/g, `@${sNum}`);
 }
 
 /* =====================================================================
@@ -328,6 +360,24 @@ async function start() {
       }
     }
   });
+
+  // ─── Welcome Message saat member baru join ────────────────────────────────
+  sock.ev.on("group-participants.update", async (ev) => {
+    try {
+      if (ev.action !== "add") return;
+      const groupJid = ev.id;
+      for (const memberJid of ev.participants) {
+        const welcomeMsg = buildWelcome(memberJid);
+        await sock.sendMessage(groupJid, {
+          text: welcomeMsg,
+          mentions: [memberJid],
+        });
+        console.log(`👋 Welcome message sent to ${digits(memberJid)} in ${groupJid}`);
+      }
+    } catch (e) {
+      console.log("⚠️  Error welcome message:", e.message);
+    }
+  });
 }
 
 // ─── Handle Pesan Masuk ───────────────────────────────────────────────────────
@@ -502,6 +552,34 @@ async function handleMessage(sock, msg) {
       return reply(out);
     }
 
+    // ---- .setwelcome <isi pesan> ----
+    if (cmd === "setwelcome") {
+      if (!rest.trim()) {
+        return reply(
+          `Format: *${prefix}setwelcome <isi pesan>*\n\n` +
+          `Gunakan *{member}* sebagai placeholder untuk mention member baru.\n\n` +
+          `Contoh:\n${prefix}setwelcome Hai {member}! Welcome ya! 🎀\nCek produk kami ketik LIST\n\n` +
+          `_Gunakan *${prefix}resetwelcome* untuk kembali ke default._`
+        );
+      }
+      data.welcomeText = rest.trimEnd();
+      saveData();
+      return reply(`✅ Welcome message berhasil diubah!\n\nPreview:\n\n${buildWelcome(sender)}`, { mentions: [sender] });
+    }
+
+    // ---- .resetwelcome ----
+    if (cmd === "resetwelcome") {
+      data.welcomeText = "";
+      saveData();
+      return reply(`✅ Welcome message dikembalikan ke default.\n\nPreview:\n\n${buildWelcome(sender)}`, { mentions: [sender] });
+    }
+
+    // ---- .welcometest ----
+    if (cmd === "welcometest") {
+      const welcomeMsg = buildWelcome(sender);
+      return reply(welcomeMsg, { mentions: [sender] });
+    }
+
     // ---- .broadcast <pesan> — owner only ----
     if (cmd === "broadcast" || cmd === "bc") {
       if (!isOwner(sender)) return reply("🚫 Fitur broadcast hanya untuk owner.");
@@ -558,6 +636,9 @@ function adminHelp(prefix = ".") {
     `*${prefix}del <kode>* — hapus produk\n` +
     `*${prefix}rename <kode> <nama baru>* — ganti nama\n` +
     `*${prefix}cmds* — daftar semua produk\n` +
+    `*${prefix}setwelcome <pesan>* — ubah welcome message\n` +
+    `*${prefix}resetwelcome* — reset welcome ke default\n` +
+    `*${prefix}welcometest* — preview welcome message\n` +
     `*${prefix}broadcast <pesan>* — broadcast (owner only)\n` +
     `*${prefix}ping* — cek status bot\n\n` +
     "━━━ *CONTOH* ━━━\n" +
