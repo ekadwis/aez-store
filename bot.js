@@ -56,7 +56,7 @@ const GIST_ID    = process.env.GIST_ID    || CONFIG.gistId    || "";
 const GIST_FILE  = "data.json"; // nama file di dalam Gist
 
 // ─── Data produk ──────────────────────────────────────────────────────────────
-let data = { commands: {}, storeName: "AVEZ STORE", headerText: "", welcomeText: "" };
+let data = { commands: {}, storeName: "AVEZ STORE", headerText: "", welcomeText: "", prosesText: "", doneText: "" };
 if (fs.existsSync(DATA_PATH)) {
   try {
     data = { ...data, ...JSON.parse(fs.readFileSync(DATA_PATH, "utf8")) };
@@ -68,6 +68,8 @@ if (!data.commands)   data.commands   = {};
 if (!data.storeName)  data.storeName  = "AVEZ STORE";
 if (!data.headerText) data.headerText = "";
 if (data.welcomeText === undefined) data.welcomeText = "";
+if (data.prosesText  === undefined) data.prosesText  = "";
+if (data.doneText    === undefined) data.doneText    = "";
 
 function saveData() {
   fs.writeFileSync(DATA_PATH, JSON.stringify(data, null, 2));
@@ -132,7 +134,7 @@ async function restoreFromGist() {
     }
     const remote = JSON.parse(file.content);
     if (remote.commands && Object.keys(remote.commands).length > 0) {
-      data = { commands: {}, storeName: "AVEZ STORE", headerText: "", ...remote };
+      data = { commands: {}, storeName: "AVEZ STORE", headerText: "", prosesText: "", doneText: "", ...remote };
       fs.writeFileSync(DATA_PATH, JSON.stringify(data, null, 2));
       console.log(`☁️  Data di-restore dari Gist! (${Object.keys(data.commands).length} produk)`);
       return true;
@@ -174,6 +176,50 @@ function buildWelcome(memberJid) {
   const sNum = digits(memberJid);
   const template = (data.welcomeText && data.welcomeText.trim()) ? data.welcomeText : DEFAULT_WELCOME;
   return template.replace(/\{member\}/g, `@${sNum}`);
+}
+
+/* =====================================================================
+ *  DEFAULT PROSES & DONE MESSAGE
+ * ===================================================================== */
+const DEFAULT_PROSES =
+  `╭────────────୨ৎ────────────╮\n` +
+  `𐙚 𝗦𝗧𝗔𝗧𝗨𝗦 𝗣𝗘𝗦𝗔𝗡𝗔𝗡 𐙚\n` +
+  `╰────────────୨ৎ────────────╯\n` +
+  `\n` +
+  `🔄 Pesanan kamu sedang *DIPROSES* ya!\n` +
+  `Mohon tunggu sebentar, kami segera handle ordermu 🩰\n` +
+  `\n` +
+  `_— Admin {store}_`;
+
+const DEFAULT_DONE =
+  `╭────────────୨ৎ────────────╮\n` +
+  `𐙚 𝗦𝗧𝗔𝗧𝗨𝗦 𝗣𝗘𝗦𝗔𝗡𝗔𝗡 𐙚\n` +
+  `╰────────────୨ৎ────────────╯\n` +
+  `\n` +
+  `✅ Pesanan kamu sudah *SELESAI*!\n` +
+  `Terima kasih sudah order di sini 🎀\n` +
+  `Jangan lupa kasih feedback ya!\n` +
+  `\n` +
+  `_— Admin {store}_`;
+
+function buildProses() {
+  const storeName = data.storeName || "Avez Store";
+  const { date, time } = nowParts();
+  const template = (data.prosesText && data.prosesText.trim()) ? data.prosesText : DEFAULT_PROSES;
+  return template
+    .replace(/\{store\}/g, storeName)
+    .replace(/\{date\}/g, date)
+    .replace(/\{time\}/g, time);
+}
+
+function buildDone() {
+  const storeName = data.storeName || "Avez Store";
+  const { date, time } = nowParts();
+  const template = (data.doneText && data.doneText.trim()) ? data.doneText : DEFAULT_DONE;
+  return template
+    .replace(/\{store\}/g, storeName)
+    .replace(/\{date\}/g, date)
+    .replace(/\{time\}/g, time);
 }
 
 /* =====================================================================
@@ -385,6 +431,7 @@ async function handleMessage(sock, msg) {
   if (msg.key.fromMe) return;
   const jid    = msg.key.remoteJid;
   if (!jid) return;
+  if (!jid.endsWith("@g.us")) return; // hanya respon di grup, ignore chat pribadi
   const sender = msg.key.participant || msg.participant || jid;
   const raw    = getText(msg);
   const text   = raw.trim();
@@ -580,6 +627,66 @@ async function handleMessage(sock, msg) {
       return reply(welcomeMsg, { mentions: [sender] });
     }
 
+    // ---- .proses — kirim pesan proses ke grup ----
+    if (cmd === "proses") {
+      return reply(buildProses());
+    }
+
+    // ---- .done — kirim pesan done ke grup ----
+    if (cmd === "done") {
+      return reply(buildDone());
+    }
+
+    // ---- .setproses <isi pesan> — ubah isi pesan .proses ----
+    if (cmd === "setproses") {
+      if (!rest.trim()) {
+        return reply(
+          `Format: *${prefix}setproses <isi pesan>*\n\n` +
+          `Placeholder yang bisa dipakai:\n` +
+          `• *{store}* — nama store\n` +
+          `• *{date}* — tanggal sekarang\n` +
+          `• *{time}* — jam sekarang\n\n` +
+          `Contoh:\n${prefix}setproses 🔄 Order kamu lagi *DIPROSES* ya!\n📅 {date} • ⏰ {time}\nTunggu sebentar~ ✨\n\n_— {store}_\n\n` +
+          `_Gunakan *${prefix}resetproses* untuk kembali ke default._`
+        );
+      }
+      data.prosesText = rest.trimEnd();
+      saveData();
+      return reply(`✅ Pesan proses berhasil diubah!\n\nPreview:\n\n${buildProses()}`);
+    }
+
+    // ---- .setdone <isi pesan> — ubah isi pesan .done ----
+    if (cmd === "setdone") {
+      if (!rest.trim()) {
+        return reply(
+          `Format: *${prefix}setdone <isi pesan>*\n\n` +
+          `Placeholder yang bisa dipakai:\n` +
+          `• *{store}* — nama store\n` +
+          `• *{date}* — tanggal sekarang\n` +
+          `• *{time}* — jam sekarang\n\n` +
+          `Contoh:\n${prefix}setdone ✅ Order kamu sudah *DONE*!\n📅 {date} • ⏰ {time}\nMakasih ya 🎀\n\n_— {store}_\n\n` +
+          `_Gunakan *${prefix}resetdone* untuk kembali ke default._`
+        );
+      }
+      data.doneText = rest.trimEnd();
+      saveData();
+      return reply(`✅ Pesan done berhasil diubah!\n\nPreview:\n\n${buildDone()}`);
+    }
+
+    // ---- .resetproses — reset pesan proses ke default ----
+    if (cmd === "resetproses") {
+      data.prosesText = "";
+      saveData();
+      return reply(`✅ Pesan proses dikembalikan ke default.\n\nPreview:\n\n${buildProses()}`);
+    }
+
+    // ---- .resetdone — reset pesan done ke default ----
+    if (cmd === "resetdone") {
+      data.doneText = "";
+      saveData();
+      return reply(`✅ Pesan done dikembalikan ke default.\n\nPreview:\n\n${buildDone()}`);
+    }
+
     // ---- .broadcast <pesan> — owner only ----
     if (cmd === "broadcast" || cmd === "bc") {
       if (!isOwner(sender)) return reply("🚫 Fitur broadcast hanya untuk owner.");
@@ -641,6 +748,13 @@ function adminHelp(prefix = ".") {
     `*${prefix}welcometest* — preview welcome message\n` +
     `*${prefix}broadcast <pesan>* — broadcast (owner only)\n` +
     `*${prefix}ping* — cek status bot\n\n` +
+    `━━━ *STATUS PESANAN* ━━━\n` +
+    `*${prefix}proses* — kirim notif pesanan diproses\n` +
+    `*${prefix}done* — kirim notif pesanan selesai\n` +
+    `*${prefix}setproses <pesan>* — ubah isi pesan proses\n` +
+    `*${prefix}setdone <pesan>* — ubah isi pesan done\n` +
+    `*${prefix}resetproses* — reset pesan proses ke default\n` +
+    `*${prefix}resetdone* — reset pesan done ke default\n\n` +
     "━━━ *CONTOH* ━━━\n" +
     `*1. Buat produk:*\n` +
     `${prefix}add command capcut\n\n` +
