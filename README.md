@@ -1,129 +1,110 @@
 # ⚡ AVEZ STORE — WhatsApp Catalog & Management Bot
 
-Bot katalog produk WhatsApp berbasis Baileys dengan manajemen grup, switch fitur ON/OFF, buka/tutup grup otomatis, dan custom template pesan.
+Bot katalog produk WhatsApp berbasis Baileys dengan arsitektur modular, manajemen grup, switch fitur ON/OFF, buka/tutup grup otomatis, dukungan gambar produk & QRIS payment (Cloud Hosting / URL), auto-reply chat pribadi (DM), serta **pencatatan transaksi reseller & integrasi Google Spreadsheet**.
 
 ---
 
-## 📱 CARA INSTALL DI TERMUX (HP Android)
+## 📱 CARA INSTALL DI TERMUX / SERVER
 
-### Langkah 1 — Install Termux
-Download **Termux** dari F-Droid (bukan Play Store, versi Play Store sudah outdated):
-👉 https://f-droid.org/packages/com.termux/
-
----
-
-### Langkah 2 — Update & Install dependencies Termux
-
-Buka Termux, ketik satu per satu:
-
+### 1. Update & Install Dependencies
 ```bash
 pkg update -y && pkg upgrade -y
-```
-
-```bash
 pkg install nodejs-lts git -y
 ```
 
-Cek Node.js sudah terpasang:
+### 2. Install Library
 ```bash
-node -v
-```
-Harus muncul versi 18 ke atas, misal: `v20.x.x`
-
----
-
-### Langkah 3 — Salin file bot ke HP
-
-**Opsi A — Upload lewat Airdrop/sharing file:**
-- Salin folder `aez-wabot` ke HP kamu
-- Di Termux, akses folder tersebut
-
-**Opsi B — Buat folder manual di Termux:**
-```bash
-mkdir -p ~/aez-wabot
-cd ~/aez-wabot
-```
-Lalu copy semua file (`bot.js`, `package.json`, `settings.json`, `data.json`) ke folder ini.
-
----
-
-### Langkah 4 — Install library Node.js
-
-```bash
-cd ~/aez-wabot
+cd aez-wabot
 npm install
 ```
 
-Tunggu sampai selesai.
-
----
-
-### Langkah 5 — Edit settings.json
-
-```bash
-nano settings.json
-```
-
-Ganti bagian ini:
+### 3. Konfigurasi `settings.json`
 ```json
-"botNumber": "0877XXXXXXXX",
-"ownerNumbers": ["0822XXXXXXXX"]
+{
+  "botNumber": "087758142082",
+  "ownerNumbers": ["082246703900"],
+  "timezone": "Asia/Jakarta",
+  "prefix": ".",
+  "autoGreet": true,
+  "sheetUrl": "https://script.google.com/macros/s/AKfycbzqLCXTkmnvJcNHrj1Q01XJtktzf3JkSu1Xr8jJUluJC0BJ_ptVfIMa-n6PVHE02_zYqA/exec",
+  "gistToken": "",
+  "gistId": "37d11e3c1ebea79a42908b8fd14717c8"
+}
 ```
-Isi dengan **nomor HP yang akan dipakai sebagai bot** (yang akan scan QR) dan **nomor owner**.
 
-Simpan: tekan `Ctrl+X` → `Y` → `Enter`
-
----
-
-### Langkah 6 — Jalankan bot!
-
+### 4. Jalankan Bot
 ```bash
 node bot.js
 ```
-
-Akan muncul QR code di terminal. **Scan QR ini menggunakan WhatsApp nomor bot**.
-
-Caranya:
-1. Buka WA nomor bot
-2. Ketuk ⋮ (titik tiga) → Perangkat Tertaut → Tautkan Perangkat
-3. Scan QR di Termux
-
-Kalau berhasil muncul: `✅ AVEZ STORE BOT TERHUBUNG!`
+Scan QR code yang muncul di terminal menggunakan WhatsApp nomor bot.
 
 ---
 
-## 🔁 Biar Bot Tetap Jalan (Background)
+## 📊 Integrasi Google Spreadsheet (Apps Script)
 
-Install `screen` supaya bot tetap jalan walau Termux ditutup:
+Bot ini otomatis mencatat setiap orderan ke Google Spreadsheet secara real-time via Google Apps Script Web App.
 
-```bash
-pkg install screen -y
+### Kode Google Apps Script (Untuk Spreadsheet):
+Buka Google Spreadsheet Anda -> klik menu **Ekstensi (Extensions)** -> **Apps Script**, lalu paste kode berikut:
+
+```javascript
+function doPost(e) {
+  try {
+    var sheet = SpreadsheetApp.getActiveSpreadsheet().getActiveSheet();
+    var data = JSON.parse(e.postData.contents);
+    
+    // Format baris: Tanggal, Jam, Produk, Modal, Jual, Keuntungan (Profit), Admin
+    sheet.appendRow([
+      data.date,
+      data.time,
+      data.item,
+      data.modal,
+      data.jual,
+      data.profit,
+      data.admin
+    ]);
+    
+    return ContentService.createTextOutput(JSON.stringify({ status: "success" }))
+      .setMimeType(ContentService.MimeType.JSON);
+  } catch (err) {
+    return ContentService.createTextOutput(JSON.stringify({ status: "error", message: err.message }))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
+}
 ```
 
-Jalankan bot dalam screen:
-```bash
-screen -S avezbot
-cd ~/aez-wabot
-node bot.js
-```
-
-Untuk minimize screen (bot tetap jalan): tekan `Ctrl+A` lalu `D`
-
-Untuk kembali ke bot:
-```bash
-screen -r avezbot
-```
+*Klik **Deploy** -> **New Deployment** -> Pilih type **Web App** -> Execute as: **Me** -> Who has access: **Anyone** -> Copy Web App URL dan masukkan ke `sheetUrl` di `settings.json`.*
 
 ---
 
 ## 📋 Daftar Perintah Lengkap
 
+### 📊 Rekap & Transaksi Reseller
+| Perintah | Fungsi | Contoh |
+|----------|--------|--------|
+| `.catat <modal> <jual> <produk>` | Mencatat orderan, menghitung laba, dan sync ke Spreadsheet | `.catat 8k 10k netflix 1b` |
+| `.rekap` | Menampilkan rekapitulasi laba & orderan hari ini | `.rekap` |
+| `.rekap mingguan` | Menampilkan rekapitulasi 7 hari terakhir | `.rekap mingguan` |
+| `.rekap bulanan` | Menampilkan rekapitulasi bulan ini | `.rekap bulanan` |
+| `.rekap all` | Menampilkan seluruh transaksi yang tercatat | `.rekap all` |
+
+---
+
 ### 🛍️ Untuk Member
 | Ketik | Fungsi |
 |-------|--------|
-| `list` | Melihat katalog produk lengkap |
-| `<nama produk>` | Melihat detail/isi produk (contoh: `netflix`, `capcut`) |
+| `list` | Melihat katalog produk lengkap (termasuk ikon 🖼️ jika ber-gambar) |
+| `<nama produk>` | Melihat detail produk (contoh: `netflix`, `pay zippy`) beserta gambar jika ada |
 | `halo` / `hai` / `p` | Sapaan otomatis dari bot |
+
+---
+
+### 🖼️ Gambar Produk & Payment (QRIS / Poster)
+| Perintah | Fungsi |
+|----------|--------|
+| `.setimg <kode>` (reply foto) | Mengunggah foto ke cloud hosting gratis & memasangnya ke produk |
+| `.setimg <kode> <url>` | Memasang gambar ke produk menggunakan direct link gambar |
+| `.delimg <kode>` | Menghapus gambar dari produk |
 
 ---
 
@@ -135,6 +116,7 @@ screen -r avezbot
 | `.out on / off` | Mengaktifkan / mematikan pesan perpisahan saat member keluar |
 | `.autogreet on / off` | Mengaktifkan / mematikan respon sapaan otomatis (halo/hai) |
 | `.autoschedule on / off` | Mengaktifkan / mematikan jadwal buka/tutup grup otomatis |
+| `.dmreply on / off` | Mengaktifkan / mematikan balasan otomatis saat ada yang chat pribadi (DM) |
 | `.ping` | Cek status & latency bot |
 | `.help` | Menampilkan panduan command admin |
 
@@ -155,13 +137,15 @@ screen -r avezbot
 
 ---
 
-### 💬 Welcome & Out/Leave Message
+### 💬 Custom Template Pesan
 | Perintah | Fungsi |
 |----------|--------|
 | `.setwelcome <pesan>` | Kustomisasi template sambutan member baru |
 | `.resetwelcome` / `.welcometest` | Reset sambutan ke default / uji coba preview |
 | `.setout <pesan>` | Kustomisasi template ucapan member keluar grup |
 | `.resetout` / `.outtest` | Reset pesan keluar ke default / uji coba preview |
+| `.setdm <pesan>` | Kustomisasi pesan auto-reply chat pribadi (DM) |
+| `.resetdm` | Mengembalikan auto-reply DM ke default |
 
 *Placeholder yang didukung:* `{member}`, `{store}`, `{date}`, `{time}`.
 
@@ -191,15 +175,24 @@ screen -r avezbot
 
 ---
 
-## 📂 Struktur File
+## 📂 Struktur Modular
 
 ```
 aez-wabot/
-├── bot.js          ← kode utama bot & scheduler
-├── settings.json   ← konfigurasi (nomor HP, prefix, token Gist)
-├── package.json    ← daftar library
-├── data.json       ← database lokal (produk, template teks, setting toggle & jadwal)
-└── auth/           ← sesi login WhatsApp (dibuat otomatis)
+├── src/
+│   ├── config.js              ← Loader settings & environment
+│   ├── data.js                ← State data.json, transaksi, & Gist backup
+│   ├── scheduler.js           ← Scheduler background auto open/close
+│   ├── utils/
+│   │   ├── helpers.js         ← Currency parser, spreadsheet sender, cloud upload
+│   │   └── templates.js       ← Template pesan, struk transaksi, & rekap
+│   └── handlers/
+│       ├── messageHandler.js  ← Router pesan, command .catat, .rekap, dll.
+│       └── groupHandler.js    ← Event member join & leave
+├── bot.js                     ← Main entry point bot
+├── settings.json              ← Konfigurasi bot, owner, & sheetUrl
+├── package.json
+└── README.md
 ```
 
 ---
