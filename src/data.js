@@ -35,19 +35,31 @@ const DEFAULT_DATA = {
   transactions: [],
 };
 
-let data = { ...DEFAULT_DATA };
+// Singleton object referensinya tidak boleh diganti agar semua modul tetap sync
+const data = { ...DEFAULT_DATA };
+
+function applyData(source) {
+  if (!source || typeof source !== "object") return;
+  // Hapus key yang tidak ada di data baru/default
+  for (const k of Object.keys(data)) {
+    if (!DEFAULT_DATA.hasOwnProperty(k) && !source.hasOwnProperty(k)) {
+      delete data[k];
+    }
+  }
+  // Assign ke object data in-place
+  Object.assign(data, DEFAULT_DATA, source, {
+    commands:     source.commands || {},
+    toggles:      { ...DEFAULT_DATA.toggles,      ...(source.toggles || {}) },
+    schedule:     { ...DEFAULT_DATA.schedule,     ...(source.schedule || {}) },
+    groups:       source.groups || {},
+    transactions: source.transactions || [],
+  });
+}
 
 if (fs.existsSync(DATA_PATH)) {
   try {
     const raw = JSON.parse(fs.readFileSync(DATA_PATH, "utf8"));
-    data = {
-      ...DEFAULT_DATA,
-      ...raw,
-      toggles:      { ...DEFAULT_DATA.toggles,      ...(raw.toggles || {}) },
-      schedule:     { ...DEFAULT_DATA.schedule,     ...(raw.schedule || {}) },
-      groups:       raw.groups || {},
-      transactions: raw.transactions || [],
-    };
+    applyData(raw);
   } catch (e) {
     console.log("⚠️  data.json rusak, pakai default kosong.");
   }
@@ -113,17 +125,14 @@ async function restoreFromGist() {
       return false;
     }
     const remote = JSON.parse(file.content);
-    data = {
-      ...DEFAULT_DATA,
-      ...remote,
-      toggles:      { ...DEFAULT_DATA.toggles,      ...(remote.toggles || {}) },
-      schedule:     { ...DEFAULT_DATA.schedule,     ...(remote.schedule || {}) },
-      groups:       remote.groups || {},
-      transactions: remote.transactions || [],
-    };
-    fs.writeFileSync(DATA_PATH, JSON.stringify(data, null, 2));
-    console.log(`☁️  Data di-restore dari Gist! (${Object.keys(data.commands || {}).length} produk)`);
-    return true;
+    if (remote.commands && Object.keys(remote.commands).length > 0) {
+      applyData(remote);
+      fs.writeFileSync(DATA_PATH, JSON.stringify(data, null, 2));
+      console.log(`☁️  Data di-restore dari Gist! (${Object.keys(data.commands || {}).length} produk)`);
+      return true;
+    }
+    console.log("ℹ️  Data di Gist kosong, pakai data lokal.");
+    return false;
   } catch (e) {
     console.log("⚠️  Gagal restore dari Gist:", e.message);
     return false;
@@ -180,7 +189,6 @@ function setGroupSchedule(jid, type, timeStr) {
 function addTransaction(trx) {
   if (!data.transactions) data.transactions = [];
   data.transactions.push(trx);
-  // Simpan maksimal 500 transaksi lokal terakhir agar data.json tetap ringan
   if (data.transactions.length > 500) {
     data.transactions = data.transactions.slice(-500);
   }
@@ -188,7 +196,7 @@ function addTransaction(trx) {
 }
 
 module.exports = {
-  get data() { return data; },
+  data,
   saveData,
   restoreFromGist,
   backupToGist,
