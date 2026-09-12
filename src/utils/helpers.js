@@ -3,20 +3,89 @@ const { CONFIG } = require("../config");
 const { data, ensureGroupData }   = require("../data");
 
 function digits(s) {
-  return (s || "").split("@")[0].split(":")[0].replace(/\D/g, "");
+  return (s || "").toString().split("@")[0].split(":")[0].replace(/\D/g, "");
 }
 
 function normNum(s) {
-  let d = (s || "").replace(/\D/g, "");
+  let d = (s || "").toString().replace(/\D/g, "");
   if (!d) return null;
   if (d.startsWith("0"))  d = "62" + d.slice(1);
   else if (d.startsWith("8")) d = "62" + d;
   return d;
 }
 
-const OWNER_SET = new Set((CONFIG.ownerNumbers || []).map(normNum).filter(Boolean));
-function isOwner(jid) {
-  return OWNER_SET.has(normNum(digits(jid)));
+function getOwnerList() {
+  const owners = [];
+
+  // 1. Dari settings.json / CONFIG
+  if (CONFIG.ownerNumbers) {
+    if (Array.isArray(CONFIG.ownerNumbers)) {
+      owners.push(...CONFIG.ownerNumbers);
+    } else if (typeof CONFIG.ownerNumbers === "string") {
+      owners.push(...CONFIG.ownerNumbers.split(/[\s,]+/));
+    }
+  }
+  if (CONFIG.botNumber) {
+    owners.push(CONFIG.botNumber);
+  }
+
+  // 2. Dari Environment Variables (Railway / Hosting)
+  const envOwners = process.env.OWNER_NUMBERS || process.env.OWNER_NUMBER || process.env.OWNERS || "";
+  if (envOwners) {
+    owners.push(...envOwners.split(/[\s,]+/));
+  }
+  const envBot = process.env.BOT_NUMBER || "";
+  if (envBot) {
+    owners.push(envBot);
+  }
+
+  // Normalisasi seluruh nomor
+  const normalized = [];
+  for (const o of owners) {
+    if (!o) continue;
+    const clean = o.toString().replace(/\D/g, "");
+    if (!clean) continue;
+    normalized.push(clean);
+    if (clean.startsWith("0")) {
+      normalized.push("62" + clean.slice(1));
+    } else if (clean.startsWith("8")) {
+      normalized.push("62" + clean);
+    } else if (clean.startsWith("628")) {
+      normalized.push("0" + clean.slice(2));
+    }
+  }
+  return Array.from(new Set(normalized));
+}
+
+function isOwner(jidOrMsg) {
+  if (!jidOrMsg) return false;
+
+  const candidates = [];
+  if (typeof jidOrMsg === "string") {
+    candidates.push(jidOrMsg);
+  } else if (typeof jidOrMsg === "object") {
+    if (jidOrMsg.key?.participant) candidates.push(jidOrMsg.key.participant);
+    if (jidOrMsg.key?.participantPn) candidates.push(jidOrMsg.key.participantPn);
+    if (jidOrMsg.key?.remoteJid) candidates.push(jidOrMsg.key.remoteJid);
+    if (jidOrMsg.participant) candidates.push(jidOrMsg.participant);
+    if (jidOrMsg.sender) candidates.push(jidOrMsg.sender);
+  }
+
+  const ownerList = getOwnerList();
+
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    const num = digits(candidate);
+    if (!num) continue;
+
+    for (const owner of ownerList) {
+      if (num === owner || num.endsWith(owner) || owner.endsWith(num)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
 }
 
 function getText(msg) {
@@ -50,8 +119,8 @@ function nowParts() {
   return { date, time, dateIso };
 }
 
-async function canEdit(sock, jid, sender) {
-  if (isOwner(sender)) return true;
+async function canEdit(sock, jid, sender, msg) {
+  if (isOwner(msg) || isOwner(sender) || isOwner(jid)) return true;
   if (!jid.endsWith("@g.us")) return false;
   try {
     const md   = await sock.groupMetadata(jid);
@@ -147,7 +216,7 @@ async function scrapeAllGroupContacts(sock) {
     const groupJids = Object.keys(groupList);
     const { date, time } = nowParts();
 
-    const uniqueMap = new Map(); // phone -> contact object
+    const uniqueMap = new Map();
     let totalParticipantsScanned = 0;
 
     for (const jid of groupJids) {
@@ -174,7 +243,6 @@ async function scrapeAllGroupContacts(sock) {
 
     const contacts = Array.from(uniqueMap.values());
 
-    // Kirim ke Google Apps Script (Spreadsheet)
     const sheetRes = await sendToGoogleSheet({
       type: "contacts",
       totalContacts: contacts.length,
@@ -273,6 +341,7 @@ async function uploadImageBuffer(buffer, filename = "image.jpg") {
 module.exports = {
   digits,
   normNum,
+  getOwnerList,
   isOwner,
   getText,
   nowParts,

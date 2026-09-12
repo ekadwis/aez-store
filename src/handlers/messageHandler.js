@@ -64,7 +64,7 @@ async function handleMessage(sock, msg) {
   const prefix = CONFIG.prefix || ".";
 
   const reply  = (t, extra = {}) => sock.sendMessage(jid, { text: t, ...extra });
-  const isSuper = isOwner(sender);
+  const isSuper = isOwner(msg) || isOwner(sender) || isOwner(jid);
 
   // =========================================================================
   // 1. AUTO-REPLY CHAT PRIBADI (DM / PM)
@@ -338,7 +338,7 @@ async function handleMessage(sock, msg) {
     // =========================================================================
     // VALIDASI ADMIN GRUP UNTUK SELURUH PERINTAH TOKO
     // =========================================================================
-    const allowed = await canEdit(sock, jid, sender);
+    const allowed = await canEdit(sock, jid, sender, msg);
     if (!allowed) {
       return reply(`🚫 Maaf, hanya *admin grup* yang bisa mengubah setelan/data bot.\nKetik *${prefix}help* untuk info.`);
     }
