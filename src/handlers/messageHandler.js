@@ -14,6 +14,7 @@ const {
   setGroupToggle,
   getGroupSchedule,
   setGroupSchedule,
+  copyMasterCatalogToGroup,
 } = require("../data");
 const {
   digits,
@@ -544,6 +545,14 @@ async function handleMessage(sock, msg) {
       });
       out += `\nTotal: ${keys.length} produk`;
       return reply(out);
+    }
+
+    if (cmd === "salinlist" || cmd === "importlist") {
+      const res = copyMasterCatalogToGroup(jid);
+      if (res.success) {
+        return reply(`✅ Berhasil menyalin *${res.count}* produk dari katalog master ke grup ini!\n\nKetik *list* untuk melihat katalog.`);
+      }
+      return reply(`⚠️ Gagal menyalin: ${res.message}`);
     }
 
     // ─── GAMBAR PRODUK / PAYMENT (PER-GRUP) ─────────────────────────────────

@@ -145,23 +145,29 @@ function ensureGroupData(jid) {
   if (!data.groups[jid]) {
     data.groups[jid] = {
       storeName: data.storeName || "AVEZ STORE",
-      headerText: "",
-      license: null, // { plan: 'FREE'|'PREM', code, activatedAt, expiredAt, isLifetime }
-      commands: {},
+      headerText: data.headerText || "",
+      license: null,
+      commands: (data.commands && Object.keys(data.commands).length > 0) ? { ...data.commands } : {},
       transactions: [],
       toggles: { ...data.toggles },
       schedule: { ...data.schedule },
-      welcomeText: "",
-      leaveText: "",
-      openText: "",
-      closeText: "",
-      prosesText: "",
-      doneText: "",
+      welcomeText: data.welcomeText || "",
+      leaveText: data.leaveText || "",
+      openText: data.openText || "",
+      closeText: data.closeText || "",
+      prosesText: data.prosesText || "",
+      doneText: data.doneText || "",
     };
   }
 
   const g = data.groups[jid];
-  if (!g.commands) g.commands = {};
+  if (!g.commands || Object.keys(g.commands).length === 0) {
+    if (data.commands && Object.keys(data.commands).length > 0) {
+      g.commands = { ...data.commands };
+    } else {
+      g.commands = {};
+    }
+  }
   if (!g.transactions) g.transactions = [];
   if (!g.toggles) g.toggles = { ...data.toggles };
   if (!g.schedule) g.schedule = { ...data.schedule };
@@ -278,7 +284,33 @@ function redeemLicense(jid, inputCode, groupSubject = "") {
 // ─── Group Commands & Transactions (Per-Grup) ─────────────────────────────────
 function getGroupCommands(jid) {
   ensureGroupData(jid);
-  return data.groups[jid].commands || {};
+  const groupCmds = data.groups?.[jid]?.commands;
+  if (groupCmds && Object.keys(groupCmds).length > 0) {
+    return groupCmds;
+  }
+  // Fallback ke master catalogue jika grup masih kosong
+  if (data.commands && Object.keys(data.commands).length > 0) {
+    data.groups[jid].commands = { ...data.commands };
+    saveData();
+    return data.groups[jid].commands;
+  }
+  return groupCmds || {};
+}
+
+function copyMasterCatalogToGroup(jid) {
+  ensureGroupData(jid);
+  if (data.commands && Object.keys(data.commands).length > 0) {
+    data.groups[jid].commands = { ...data.commands };
+    if (data.storeName && data.groups[jid].storeName === "AVEZ STORE") {
+      data.groups[jid].storeName = data.storeName;
+    }
+    if (data.headerText && !data.groups[jid].headerText) {
+      data.groups[jid].headerText = data.headerText;
+    }
+    saveData();
+    return { success: true, count: Object.keys(data.commands).length };
+  }
+  return { success: false, message: "Katalog master kosong." };
 }
 
 function getGroupTransactions(jid) {
@@ -349,4 +381,5 @@ module.exports = {
   setGroupToggle,
   getGroupSchedule,
   setGroupSchedule,
+  copyMasterCatalogToGroup,
 };
