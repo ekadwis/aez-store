@@ -1,22 +1,16 @@
 /**
- * AVEZ STORE - WhatsApp Catalog Bot
+ * AVEZ STORE - WhatsApp Catalog & Management Bot
  * =====================================
- * Bot katalog produk untuk store di grup WhatsApp.
+ * Bot katalog produk, manajemen grup, dan customer service untuk grup WhatsApp.
  *
- * CARA KERJA:
+ * FITUR UTAMA:
  *  - Member ketik "list"            -> muncul katalog produk (otomatis dari semua produk)
  *  - Member ketik nama produk       -> muncul isi/harga produk itu
- *  - ADMIN grup (atau owner) bisa Create / Update / Delete produk:
- *        .add command <nama>            -> bikin produk baru (masih kosong)
- *        .add namastore <nama>          -> set nama store
- *        .editlist <kode> <isinya...>   -> isi / ganti isi produk
- *        .setheader <teks>              -> set header custom di tampilan list
- *        .del <kode>                    -> hapus produk
- *        .rename <kode> <nama baru>     -> ganti nama produk
- *        .cmds                          -> lihat semua kode produk (termasuk yg kosong)
- *        .help                          -> bantuan admin
- *        .broadcast <pesan>             -> kirim pesan ke semua member grup (owner only)
- *  - Member biasa HANYA bisa baca (list & lihat produk). Tidak bisa CRUD.
+ *  - Auto Sapaan & Welcome/Out Msg  -> sambutan member masuk & ucapan perpisahan saat keluar
+ *  - Buka / Tutup Grup              -> manual (.open / .close) dan terjadwal otomatis (.autoopen / .autoclose)
+ *  - Toggle ON/OFF                  -> saklar aktivasi fitur per grup (.welcome, .out, .autogreet, .autoschedule)
+ *  - Status Pesanan (.proses/.done) -> notifikasi status pesanan pelanggan
+ *  - Manajemen Produk (CRUD)        -> tambah, edit, hapus, rename katalog oleh admin
  */
 
 const fs    = require("fs");
@@ -55,21 +49,45 @@ const GIST_TOKEN = process.env.GIST_TOKEN || CONFIG.gistToken || "";
 const GIST_ID    = process.env.GIST_ID    || CONFIG.gistId    || "";
 const GIST_FILE  = "data.json"; // nama file di dalam Gist
 
-// ─── Data produk ──────────────────────────────────────────────────────────────
-let data = { commands: {}, storeName: "AVEZ STORE", headerText: "", welcomeText: "", prosesText: "", doneText: "" };
+// ─── Default Structure & Load Data ────────────────────────────────────────────
+const DEFAULT_DATA = {
+  commands: {},
+  storeName: "AVEZ STORE",
+  headerText: "",
+  welcomeText: "",
+  leaveText: "",
+  prosesText: "",
+  doneText: "",
+  openText: "",
+  closeText: "",
+  toggles: {
+    welcome: true,
+    leave: true,
+    autoGreet: true,
+    autoSchedule: true,
+  },
+  schedule: {
+    open: "06:00",
+    close: "22:00",
+  },
+  groups: {},
+};
+
+let data = { ...DEFAULT_DATA };
 if (fs.existsSync(DATA_PATH)) {
   try {
-    data = { ...data, ...JSON.parse(fs.readFileSync(DATA_PATH, "utf8")) };
+    const raw = JSON.parse(fs.readFileSync(DATA_PATH, "utf8"));
+    data = {
+      ...DEFAULT_DATA,
+      ...raw,
+      toggles:  { ...DEFAULT_DATA.toggles,  ...(raw.toggles || {}) },
+      schedule: { ...DEFAULT_DATA.schedule, ...(raw.schedule || {}) },
+      groups:   raw.groups || {},
+    };
   } catch (e) {
     console.log("⚠️  data.json rusak, pakai default kosong.");
   }
 }
-if (!data.commands)   data.commands   = {};
-if (!data.storeName)  data.storeName  = "AVEZ STORE";
-if (!data.headerText) data.headerText = "";
-if (data.welcomeText === undefined) data.welcomeText = "";
-if (data.prosesText  === undefined) data.prosesText  = "";
-if (data.doneText    === undefined) data.doneText    = "";
 
 function saveData() {
   fs.writeFileSync(DATA_PATH, JSON.stringify(data, null, 2));
@@ -133,23 +151,75 @@ async function restoreFromGist() {
       return false;
     }
     const remote = JSON.parse(file.content);
-    if (remote.commands && Object.keys(remote.commands).length > 0) {
-      data = { commands: {}, storeName: "AVEZ STORE", headerText: "", prosesText: "", doneText: "", ...remote };
-      fs.writeFileSync(DATA_PATH, JSON.stringify(data, null, 2));
-      console.log(`☁️  Data di-restore dari Gist! (${Object.keys(data.commands).length} produk)`);
-      return true;
-    }
-    console.log("ℹ️  Data di Gist kosong, pakai data lokal.");
-    return false;
+    data = {
+      ...DEFAULT_DATA,
+      ...remote,
+      toggles:  { ...DEFAULT_DATA.toggles,  ...(remote.toggles || {}) },
+      schedule: { ...DEFAULT_DATA.schedule, ...(remote.schedule || {}) },
+      groups:   remote.groups || {},
+    };
+    fs.writeFileSync(DATA_PATH, JSON.stringify(data, null, 2));
+    console.log(`☁️  Data di-restore dari Gist! (${Object.keys(data.commands || {}).length} produk)`);
+    return true;
   } catch (e) {
     console.log("⚠️  Gagal restore dari Gist:", e.message);
     return false;
   }
 }
 
+// ─── Group Settings & Toggles Helpers ─────────────────────────────────────────
+function ensureGroupData(jid) {
+  if (!data.groups) data.groups = {};
+  if (!data.groups[jid]) {
+    data.groups[jid] = {
+      toggles: { ...data.toggles },
+      schedule: { ...data.schedule },
+    };
+  }
+  if (!data.groups[jid].toggles) data.groups[jid].toggles = { ...data.toggles };
+  if (!data.groups[jid].schedule) data.groups[jid].schedule = { ...data.schedule };
+  return data.groups[jid];
+}
+
+function getGroupToggle(jid, key, defaultVal = true) {
+  if (data.groups && data.groups[jid] && data.groups[jid].toggles && data.groups[jid].toggles[key] !== undefined) {
+    return data.groups[jid].toggles[key];
+  }
+  if (data.toggles && data.toggles[key] !== undefined) {
+    return data.toggles[key];
+  }
+  return defaultVal;
+}
+
+function setGroupToggle(jid, key, val) {
+  ensureGroupData(jid);
+  data.groups[jid].toggles[key] = val;
+  // Juga sinkronkan ke global default
+  if (!data.toggles) data.toggles = {};
+  data.toggles[key] = val;
+  saveData();
+}
+
+function getGroupSchedule(jid) {
+  if (data.groups && data.groups[jid] && data.groups[jid].schedule) {
+    return { ...data.schedule, ...data.groups[jid].schedule };
+  }
+  return data.schedule || { open: "06:00", close: "22:00" };
+}
+
+function setGroupSchedule(jid, type, timeStr) {
+  ensureGroupData(jid);
+  data.groups[jid].schedule[type] = timeStr;
+  if (!data.schedule) data.schedule = {};
+  data.schedule[type] = timeStr;
+  saveData();
+}
+
 /* =====================================================================
- *  DEFAULT WELCOME MESSAGE
+ *  DEFAULT TEMPLATES & BUILDERS
  * ===================================================================== */
+
+// ─── Welcome Message ──────────────────────────────────────────────────────────
 const DEFAULT_WELCOME =
   `𐙚 𝗪𝗘𝗟𝗖𝗢𝗠𝗘 𝗧𝗢 𝗢𝗨𝗥 𝗚𝗥𝗢𝗨𝗣 𐙚\n` +
   `\n` +
@@ -174,13 +244,104 @@ const DEFAULT_WELCOME =
 
 function buildWelcome(memberJid) {
   const sNum = digits(memberJid);
+  const storeName = data.storeName || "Avez Store";
+  const { date, time } = nowParts();
   const template = (data.welcomeText && data.welcomeText.trim()) ? data.welcomeText : DEFAULT_WELCOME;
-  return template.replace(/\{member\}/g, `@${sNum}`);
+  return template
+    .replace(/\{member\}/g, `@${sNum}`)
+    .replace(/\{store\}/g, storeName)
+    .replace(/\{date\}/g, date)
+    .replace(/\{time\}/g, time);
 }
 
-/* =====================================================================
- *  DEFAULT PROSES & DONE MESSAGE
- * ===================================================================== */
+// ─── Leave / Out Message ──────────────────────────────────────────────────────
+const DEFAULT_LEAVE =
+  `╭────────────୨ৎ────────────╮\n` +
+  `𐙚 𝗚𝗢𝗢𝗗𝗕𝗬𝗘 𐙚\n` +
+  `╰────────────୨ৎ────────────╯\n` +
+  `\n` +
+  `˚₊‧꒰ა ♡ ໒꒱ ‧₊˚\n` +
+  `Selamat tinggal {member} 🦢💌\n` +
+  `Terima kasih sudah pernah bergabung dan berbelanja di *{store}*!\n` +
+  `\n` +
+  `Semoga harimu menyenangkan dan sampai jumpa lagi di lain waktu yaa ‹𝟹\n` +
+  `\n` +
+  `_— Admin {store}_`;
+
+function buildLeave(memberJid) {
+  const sNum = digits(memberJid);
+  const storeName = data.storeName || "Avez Store";
+  const { date, time } = nowParts();
+  const template = (data.leaveText && data.leaveText.trim()) ? data.leaveText : DEFAULT_LEAVE;
+  return template
+    .replace(/\{member\}/g, `@${sNum}`)
+    .replace(/\{store\}/g, storeName)
+    .replace(/\{date\}/g, date)
+    .replace(/\{time\}/g, time);
+}
+
+// ─── Buka & Tutup Grup Message ────────────────────────────────────────────────
+const DEFAULT_OPEN =
+  `╭────────────୨ৎ────────────╮\n` +
+  `𐙚 𝗚𝗥𝗨𝗣 𝗗𝗜𝗕𝗨𝗞𝗔 𐙚\n` +
+  `╰────────────୨ৎ────────────╯\n` +
+  `\n` +
+  `🔓 *Halo semuanya! Grup telah DIBUKA kembali.*\n` +
+  `Sekarang semua member sudah bisa mengirim pesan dan melakukan order 🛍️✨\n` +
+  `\n` +
+  `📅 Tanggal : {date}\n` +
+  `⏰ Pukul   : {time}\n` +
+  `\n` +
+  `Ketik *list* untuk melihat daftar produk & pricelist kami.\n` +
+  `Selamat berbelanja di *{store}*! 🩰\n` +
+  `\n` +
+  `_— Admin {store}_`;
+
+const DEFAULT_CLOSE =
+  `╭────────────୨ৎ────────────╮\n` +
+  `𐙚 𝗚𝗥𝗨𝗣 𝗗𝗜𝗧𝗨𝗧𝗨𝗣 𐙚\n` +
+  `╰────────────୨ৎ────────────╯\n` +
+  `\n` +
+  `🔒 *Pemberitahuan: Grup DITUTUP sementara.*\n` +
+  `Hanya admin yang dapat mengirim pesan. Pesanan yang masuk akan segera kami selesaikan 🌙💤\n` +
+  `\n` +
+  `📅 Tanggal : {date}\n` +
+  `⏰ Pukul   : {time}\n` +
+  `\n` +
+  `Grup akan dibuka kembali sesuai jadwal operasional.\n` +
+  `Terima kasih atas pengertiannya bestie! 🎀\n` +
+  `\n` +
+  `_— Admin {store}_`;
+
+function buildOpen(customReason = "") {
+  const storeName = data.storeName || "Avez Store";
+  const { date, time } = nowParts();
+  const template = (data.openText && data.openText.trim()) ? data.openText : DEFAULT_OPEN;
+  let text = template
+    .replace(/\{store\}/g, storeName)
+    .replace(/\{date\}/g, date)
+    .replace(/\{time\}/g, time);
+  if (customReason && customReason.trim()) {
+    text += `\n\n📌 *Catatan:* ${customReason.trim()}`;
+  }
+  return text;
+}
+
+function buildClose(customReason = "") {
+  const storeName = data.storeName || "Avez Store";
+  const { date, time } = nowParts();
+  const template = (data.closeText && data.closeText.trim()) ? data.closeText : DEFAULT_CLOSE;
+  let text = template
+    .replace(/\{store\}/g, storeName)
+    .replace(/\{date\}/g, date)
+    .replace(/\{time\}/g, time);
+  if (customReason && customReason.trim()) {
+    text += `\n\n📌 *Catatan:* ${customReason.trim()}`;
+  }
+  return text;
+}
+
+// ─── Proses & Done Message ────────────────────────────────────────────────────
 const DEFAULT_PROSES =
   `╭────────────୨ৎ────────────╮\n` +
   `𐙚 𝗦𝗧𝗔𝗧𝗨𝗦 𝗣𝗘𝗦𝗔𝗡𝗔𝗡 𐙚\n` +
@@ -222,9 +383,7 @@ function buildDone() {
     .replace(/\{time\}/g, time);
 }
 
-/* =====================================================================
- *  TEMPLATE LIST — list otomatis dari semua produk yang sudah di-add
- * ===================================================================== */
+// ─── List Katalog ─────────────────────────────────────────────────────────────
 function buildList(date, time, senderJid) {
   const sNum = digits(senderJid);
   const storeName = data.storeName || "AVEZ STORE";
@@ -233,7 +392,7 @@ function buildList(date, time, senderJid) {
     : storeName;
 
   // Build item list dari semua produk
-  const keys = Object.keys(data.commands).sort();
+  const keys = Object.keys(data.commands || {}).sort();
   let itemList = "";
   if (keys.length > 0) {
     keys.forEach((k) => {
@@ -262,9 +421,7 @@ function buildList(date, time, senderJid) {
   );
 }
 
-/* =====================================================================
- *  TEMPLATE PRODUK — tampilan saat member ketik nama produk
- * ===================================================================== */
+// ─── Tampilan Detail Produk ───────────────────────────────────────────────────
 function buildProduct(productName, content) {
   return (
     `╭──────────────୨ৎ──────────────╮\n` +
@@ -274,6 +431,40 @@ function buildProduct(productName, content) {
     content +
     `\n\n` +
     `\`\`\`    𐙚 𝗧𝗛𝗔𝗡𝗞 𝗬𝗢𝗨 𝗙𝗢𝗥 𝗢𝗥𝗗𝗘𝗥𝗜𝗡𝗚 𐙚\`\`\``
+  );
+}
+
+// ─── Status Dashboard ─────────────────────────────────────────────────────────
+function buildStatus(jid, groupName = "Grup Ini") {
+  const storeName = data.storeName || "AVEZ STORE";
+  const welcomeOn   = getGroupToggle(jid, "welcome", true);
+  const leaveOn     = getGroupToggle(jid, "leave", true);
+  const autoGreetOn = getGroupToggle(jid, "autoGreet", true);
+  const schedOn     = getGroupToggle(jid, "autoSchedule", true);
+  const sched       = getGroupSchedule(jid);
+
+  const badge = (b) => (b ? "✅ ON" : "❌ OFF");
+
+  return (
+    `╭────────────୨ৎ────────────╮\n` +
+    `𐙚 𝗦𝗧𝗔𝗧𝗨𝗦 & 𝗦𝗘𝗧𝗧𝗜𝗡𝗚 𝗕𝗢𝗧 𐙚\n` +
+    `╰────────────୨ৎ────────────╯\n` +
+    `\n` +
+    `🏪 *Store*   : ${storeName}\n` +
+    `📍 *Grup*    : ${groupName}\n` +
+    `📦 *Produk*  : ${Object.keys(data.commands || {}).length} item\n` +
+    `\n` +
+    `━━━ ⚙️ *STATUS FITUR (ON/OFF)* ━━━\n` +
+    `• Welcome Message  : ${badge(welcomeOn)}\n` +
+    `• Out/Leave Msg    : ${badge(leaveOn)}\n` +
+    `• Auto Sapaan      : ${badge(autoGreetOn)}\n` +
+    `• Auto Schedule    : ${badge(schedOn)}\n` +
+    `\n` +
+    `━━━ ⏰ *JADWAL BUKA/TUTUP* ━━━\n` +
+    `• Auto Buka  : *${sched.open || "Nonaktif"}*\n` +
+    `• Auto Tutup : *${sched.close || "Nonaktif"}*\n` +
+    `\n` +
+    `_Ketik .help untuk daftar perintah mengubah setelan di atas._`
   );
 }
 
@@ -314,7 +505,7 @@ const MONTHS = ["January","February","March","April","May","June","July",
 
 function nowParts() {
   const f = new Intl.DateTimeFormat("en-GB", {
-    timeZone: CONFIG.timezone, hour12: false,
+    timeZone: CONFIG.timezone || "Asia/Jakarta", hour12: false,
     year: "numeric", month: "numeric", day: "numeric",
     hour: "2-digit", minute: "2-digit", second: "2-digit",
   }).formatToParts(new Date());
@@ -345,7 +536,7 @@ async function canEdit(sock, jid, sender) {
 function matchCodePrefix(text) {
   const low = text.trim().toLowerCase();
   let best = null;
-  for (const key of Object.keys(data.commands)) {
+  for (const key of Object.keys(data.commands || {})) {
     if (low === key || low.startsWith(key + " ") || low.startsWith(key + "\n")) {
       if (!best || key.length > best.length) best = key;
     }
@@ -353,9 +544,64 @@ function matchCodePrefix(text) {
   return best;
 }
 
+// ─── Auto Scheduler (Buka & Tutup Grup Terjadwal) ─────────────────────────────
+let lastTriggerMinute = "";
+function startScheduler(sock) {
+  setInterval(async () => {
+    try {
+      if (!sock || !sock.user) return;
+
+      const f = new Intl.DateTimeFormat("en-GB", {
+        timeZone: CONFIG.timezone || "Asia/Jakarta", hour12: false,
+        hour: "2-digit", minute: "2-digit",
+      }).formatToParts(new Date());
+      const get = (t) => f.find((p) => p.type === t)?.value || "00";
+      const currentHM = `${get("hour")}:${get("minute")}`;
+
+      if (currentHM === lastTriggerMinute) return;
+      lastTriggerMinute = currentHM;
+
+      const groupJids = Object.keys(data.groups || {});
+      for (const groupJid of groupJids) {
+        if (!groupJid.endsWith("@g.us")) continue;
+
+        const scheduleOn = getGroupToggle(groupJid, "autoSchedule", true);
+        if (!scheduleOn) continue;
+
+        const sched = getGroupSchedule(groupJid);
+        if (!sched) continue;
+
+        // Auto Close Check
+        if (sched.close && sched.close !== "off" && sched.close === currentHM) {
+          console.log(`⏰ [Auto-Close] Menutup grup ${groupJid} pada jam ${currentHM}`);
+          try {
+            await sock.groupSettingUpdate(groupJid, "announcement");
+            await sock.sendMessage(groupJid, { text: buildClose("Jadwal Tutup Otomatis") });
+          } catch (err) {
+            console.log(`⚠️ Gagal auto-close grup ${groupJid}:`, err.message);
+          }
+        }
+
+        // Auto Open Check
+        if (sched.open && sched.open !== "off" && sched.open === currentHM) {
+          console.log(`⏰ [Auto-Open] Membuka grup ${groupJid} pada jam ${currentHM}`);
+          try {
+            await sock.groupSettingUpdate(groupJid, "not_announcement");
+            await sock.sendMessage(groupJid, { text: buildOpen("Jadwal Buka Otomatis") });
+          } catch (err) {
+            console.log(`⚠️ Gagal auto-open grup ${groupJid}:`, err.message);
+          }
+        }
+      }
+    } catch (e) {
+      console.log("⚠️ Scheduler error:", e.message);
+    }
+  }, 25000);
+}
+
 // ─── Bot Start ────────────────────────────────────────────────────────────────
 async function start() {
-  // Auto-restore data dari Gist saat pertama kali start
+  // Auto-restore data dari Gist saat pertama kali start jika lokal kosong
   const localHasData = data.commands && Object.keys(data.commands).length > 0;
   if (!localHasData) {
     console.log("📂 Data lokal kosong, mencoba restore dari Gist...");
@@ -386,6 +632,8 @@ async function start() {
       console.log("\n✅ AVEZ STORE BOT TERHUBUNG!\n");
       console.log("👉 Member ketik 'list' untuk lihat produk.");
       console.log("👉 Admin ketik '.help' untuk bantuan.\n");
+      // Mulai scheduler setelah terhubung
+      startScheduler(sock);
     }
     if (connection === "close") {
       const code      = lastDisconnect?.error?.output?.statusCode;
@@ -407,21 +655,43 @@ async function start() {
     }
   });
 
-  // ─── Welcome Message saat member baru join ────────────────────────────────
+  // ─── Welcome & Leave/Out Message Handler ──────────────────────────────────────
   sock.ev.on("group-participants.update", async (ev) => {
     try {
-      if (ev.action !== "add") return;
       const groupJid = ev.id;
-      for (const memberJid of ev.participants) {
-        const welcomeMsg = buildWelcome(memberJid);
-        await sock.sendMessage(groupJid, {
-          text: welcomeMsg,
-          mentions: [memberJid],
-        });
-        console.log(`👋 Welcome message sent to ${digits(memberJid)} in ${groupJid}`);
+      ensureGroupData(groupJid);
+
+      // 1. Member Masuk (Welcome)
+      if (ev.action === "add") {
+        const isWelcomeOn = getGroupToggle(groupJid, "welcome", true);
+        if (isWelcomeOn) {
+          for (const memberJid of ev.participants) {
+            const welcomeMsg = buildWelcome(memberJid);
+            await sock.sendMessage(groupJid, {
+              text: welcomeMsg,
+              mentions: [memberJid],
+            });
+            console.log(`👋 Welcome message sent to ${digits(memberJid)} in ${groupJid}`);
+          }
+        }
+      }
+
+      // 2. Member Keluar / Dikeluarkan (Leave/Out)
+      if (ev.action === "remove") {
+        const isLeaveOn = getGroupToggle(groupJid, "leave", true);
+        if (isLeaveOn) {
+          for (const memberJid of ev.participants) {
+            const leaveMsg = buildLeave(memberJid);
+            await sock.sendMessage(groupJid, {
+              text: leaveMsg,
+              mentions: [memberJid],
+            });
+            console.log(`👋 Out/Leave message sent for ${digits(memberJid)} in ${groupJid}`);
+          }
+        }
       }
     } catch (e) {
-      console.log("⚠️  Error welcome message:", e.message);
+      console.log("⚠️  Error update partisipan grup:", e.message);
     }
   });
 }
@@ -429,20 +699,24 @@ async function start() {
 // ─── Handle Pesan Masuk ───────────────────────────────────────────────────────
 async function handleMessage(sock, msg) {
   if (msg.key.fromMe) return;
-  const jid    = msg.key.remoteJid;
+  const jid = msg.key.remoteJid;
   if (!jid) return;
-  if (!jid.endsWith("@g.us")) return; // hanya respon di grup, ignore chat pribadi
+  if (!jid.endsWith("@g.us")) return; // hanya respon di grup
   const sender = msg.key.participant || msg.participant || jid;
   const raw    = getText(msg);
   const text   = raw.trim();
   if (!text) return;
+
+  // Catat grup ke data jika belum ada
+  ensureGroupData(jid);
 
   const reply  = (t, extra = {}) => sock.sendMessage(jid, { text: t, ...extra });
   const lower  = text.toLowerCase();
   const prefix = CONFIG.prefix || ".";
 
   // ─── Auto-reply sapaan ────────────────────────────────────────────────────
-  if (CONFIG.autoGreet) {
+  const autoGreetOn = getGroupToggle(jid, "autoGreet", CONFIG.autoGreet ?? true);
+  if (autoGreetOn) {
     const greets = ["halo", "hai", "hi", "hello", "hei", "p", "permisi", "ping"];
     if (greets.includes(lower)) {
       const sNum = digits(sender);
@@ -454,7 +728,7 @@ async function handleMessage(sock, msg) {
     }
   }
 
-  // ===== PERINTAH ADMIN (diawali prefix) =====
+  // ===== PERINTAH ADMIN / PREFIX =====
   if (text.startsWith(prefix)) {
     const cmd     = lower.slice(prefix.length).split(" ")[0];
     const cmdFull = lower.slice(prefix.length);
@@ -467,20 +741,270 @@ async function handleMessage(sock, msg) {
 
     // .ping
     if (cmd === "ping") {
-      const t0  = Date.now();
+      const t0 = Date.now();
       await reply("🏓 Pong!");
-      const t1  = Date.now();
+      const t1 = Date.now();
       const storeName = data.storeName || "Avez Store";
-      return reply(`🩰 *${storeName} Bot*\n✅ Aktif\n📦 Total produk: ${Object.keys(data.commands).length}\n⏱️ Ping: ${t1 - t0}ms`);
+      return reply(`🩰 *${storeName} Bot*\n✅ Aktif\n📦 Total produk: ${Object.keys(data.commands || {}).length}\n⏱️ Ping: ${t1 - t0}ms`);
     }
 
-    // Sisanya butuh izin admin
+    // .status / .botstatus / .settings
+    if (cmd === "status" || cmd === "botstatus" || cmd === "settings") {
+      let groupName = "Grup";
+      try {
+        const md = await sock.groupMetadata(jid);
+        if (md && md.subject) groupName = md.subject;
+      } catch (e) {}
+      return reply(buildStatus(jid, groupName));
+    }
+
+    // ==========================================
+    // VALIDASI ADMIN / OWNER UNTUK SEMUA CRUD & PENGATURAN
+    // ==========================================
     const allowed = await canEdit(sock, jid, sender);
     if (!allowed) {
-      return reply(`🚫 Maaf, hanya *admin grup* yang bisa mengubah data.\nKetik *${prefix}help* untuk info.`);
+      return reply(`🚫 Maaf, hanya *admin grup* yang bisa mengubah setelan/data bot.\nKetik *${prefix}help* untuk info.`);
     }
 
-    // ---- .setheader <teks> ----
+    // ─── TOGGLE ON / OFF COMMANDS ──────────────────────────────────────────
+    // .welcome on / off
+    if (cmd === "welcome") {
+      const opt = rest.trim().toLowerCase();
+      if (opt === "on" || opt === "enable" || opt === "1") {
+        setGroupToggle(jid, "welcome", true);
+        return reply(`✅ Fitur *Welcome Message* diaktifkan! (ON)\nMember baru yang masuk akan disambut bot.`);
+      }
+      if (opt === "off" || opt === "disable" || opt === "0") {
+        setGroupToggle(jid, "welcome", false);
+        return reply(`❌ Fitur *Welcome Message* dinonaktifkan! (OFF)\nBot tidak akan mengirim sambutan saat ada member baru.`);
+      }
+      const st = getGroupToggle(jid, "welcome", true) ? "ON" : "OFF";
+      return reply(`Format: *${prefix}welcome on* atau *${prefix}welcome off*\nStatus saat ini: *${st}*`);
+    }
+
+    // .out on / off | .leave on / off
+    if (cmd === "out" || cmd === "leave") {
+      const opt = rest.trim().toLowerCase();
+      if (opt === "on" || opt === "enable" || opt === "1") {
+        setGroupToggle(jid, "leave", true);
+        return reply(`✅ Fitur *Out / Leave Message* diaktifkan! (ON)\nMember yang keluar grup akan diberi ucapan perpisahan.`);
+      }
+      if (opt === "off" || opt === "disable" || opt === "0") {
+        setGroupToggle(jid, "leave", false);
+        return reply(`❌ Fitur *Out / Leave Message* dinonaktifkan! (OFF)\nBot tidak akan mengirim pesan saat ada member keluar.`);
+      }
+      const st = getGroupToggle(jid, "leave", true) ? "ON" : "OFF";
+      return reply(`Format: *${prefix}${cmd} on* atau *${prefix}${cmd} off*\nStatus saat ini: *${st}*`);
+    }
+
+    // .autogreet on / off | .greet on / off
+    if (cmd === "autogreet" || cmd === "greet") {
+      const opt = rest.trim().toLowerCase();
+      if (opt === "on" || opt === "enable" || opt === "1") {
+        setGroupToggle(jid, "autoGreet", true);
+        return reply(`✅ Fitur *Auto Sapaan* diaktifkan! (ON)\nBot akan membalas sapaan halo/hai secara otomatis.`);
+      }
+      if (opt === "off" || opt === "disable" || opt === "0") {
+        setGroupToggle(jid, "autoGreet", false);
+        return reply(`❌ Fitur *Auto Sapaan* dinonaktifkan! (OFF)\nBot tidak akan membalas sapaan.`);
+      }
+      const st = getGroupToggle(jid, "autoGreet", true) ? "ON" : "OFF";
+      return reply(`Format: *${prefix}${cmd} on* atau *${prefix}${cmd} off*\nStatus saat ini: *${st}*`);
+    }
+
+    // .autoschedule on / off
+    if (cmd === "autoschedule") {
+      const opt = rest.trim().toLowerCase();
+      if (opt === "on" || opt === "enable" || opt === "1") {
+        setGroupToggle(jid, "autoSchedule", true);
+        return reply(`✅ Fitur *Auto Schedule Buka/Tutup* diaktifkan! (ON)\nGrup akan buka/tutup otomatis sesuai jadwal.`);
+      }
+      if (opt === "off" || opt === "disable" || opt === "0") {
+        setGroupToggle(jid, "autoSchedule", false);
+        return reply(`❌ Fitur *Auto Schedule Buka/Tutup* dinonaktifkan! (OFF)`);
+      }
+      const st = getGroupToggle(jid, "autoSchedule", true) ? "ON" : "OFF";
+      return reply(`Format: *${prefix}autoschedule on* atau *${prefix}autoschedule off*\nStatus saat ini: *${st}*`);
+    }
+
+    // ─── OUT / LEAVE MESSAGE CUSTOMIZATION ─────────────────────────────────
+    // .setout <pesan> / .setleave <pesan>
+    if (cmd === "setout" || cmd === "setleave") {
+      if (!rest.trim()) {
+        return reply(
+          `Format: *${prefix}${cmd} <isi pesan>*\n\n` +
+          `Placeholder yang bisa dipakai:\n` +
+          `• *{member}* — mention member yang keluar\n` +
+          `• *{store}* — nama store\n` +
+          `• *{date}* — tanggal\n` +
+          `• *{time}* — jam\n\n` +
+          `Contoh:\n${prefix}${cmd} Selamat tinggal {member} di {store}! Makasih yaa 🦢\n\n` +
+          `_Gunakan *${prefix}resetout* untuk kembali ke default._`
+        );
+      }
+      data.leaveText = rest.trimEnd();
+      saveData();
+      return reply(`✅ Out/Leave message berhasil diubah!\n\nPreview:\n\n${buildLeave(sender)}`, { mentions: [sender] });
+    }
+
+    // .resetout / .resetleave
+    if (cmd === "resetout" || cmd === "resetleave") {
+      data.leaveText = "";
+      saveData();
+      return reply(`✅ Out/Leave message dikembalikan ke default.\n\nPreview:\n\n${buildLeave(sender)}`, { mentions: [sender] });
+    }
+
+    // .outtest / .leavetest
+    if (cmd === "outtest" || cmd === "leavetest") {
+      const msgText = buildLeave(sender);
+      return reply(msgText, { mentions: [sender] });
+    }
+
+    // ─── BUKA & TUTUP GRUP (MANUAL) ─────────────────────────────────────────
+    // .close / .tutup [alasan/catatan]
+    if (cmd === "close" || cmd === "tutup") {
+      try {
+        await sock.groupSettingUpdate(jid, "announcement");
+        const closeMsg = buildClose(rest);
+        return reply(closeMsg);
+      } catch (e) {
+        return reply(`❌ Gagal menutup grup:\n_${e.message}_\n\n👉 *Pastikan bot sudah dijadikan admin di grup ini!*`);
+      }
+    }
+
+    // .open / .buka [catatan]
+    if (cmd === "open" || cmd === "buka") {
+      try {
+        await sock.groupSettingUpdate(jid, "not_announcement");
+        const openMsg = buildOpen(rest);
+        return reply(openMsg);
+      } catch (e) {
+        return reply(`❌ Gagal membuka grup:\n_${e.message}_\n\n👉 *Pastikan bot sudah dijadikan admin di grup ini!*`);
+      }
+    }
+
+    // .setclose <pesan>
+    if (cmd === "setclose") {
+      if (!rest.trim()) {
+        return reply(
+          `Format: *${prefix}setclose <isi pesan>*\n\n` +
+          `Placeholder:\n• *{store}*, *{date}*, *{time}*\n\n` +
+          `Contoh:\n${prefix}setclose 🔒 Grup {store} ditutup sementara ya bestie! Buka besok pagi ✨\n\n` +
+          `_Gunakan *${prefix}resetclose* untuk kembali ke default._`
+        );
+      }
+      data.closeText = rest.trimEnd();
+      saveData();
+      return reply(`✅ Pesan grup ditutup berhasil diubah!\n\nPreview:\n\n${buildClose()}`);
+    }
+
+    // .resetclose
+    if (cmd === "resetclose") {
+      data.closeText = "";
+      saveData();
+      return reply(`✅ Pesan grup ditutup dikembalikan ke default.\n\nPreview:\n\n${buildClose()}`);
+    }
+
+    // .closetest
+    if (cmd === "closetest") {
+      return reply(buildClose("Testing Preview Pesan Tutup"));
+    }
+
+    // .setopen <pesan>
+    if (cmd === "setopen") {
+      if (!rest.trim()) {
+        return reply(
+          `Format: *${prefix}setopen <isi pesan>*\n\n` +
+          `Placeholder:\n• *{store}*, *{date}*, *{time}*\n\n` +
+          `Contoh:\n${prefix}setopen 🔓 Grup {store} dibuka kembali! Selamat belanja 🎀\n\n` +
+          `_Gunakan *${prefix}resetopen* untuk kembali ke default._`
+        );
+      }
+      data.openText = rest.trimEnd();
+      saveData();
+      return reply(`✅ Pesan grup dibuka berhasil diubah!\n\nPreview:\n\n${buildOpen()}`);
+    }
+
+    // .resetopen
+    if (cmd === "resetopen") {
+      data.openText = "";
+      saveData();
+      return reply(`✅ Pesan grup dibuka dikembalikan ke default.\n\nPreview:\n\n${buildOpen()}`);
+    }
+
+    // .opentest
+    if (cmd === "opentest") {
+      return reply(buildOpen("Testing Preview Pesan Buka"));
+    }
+
+    // ─── PENGATURAN JADWAL (AUTO-SCHEDULE) ───────────────────────────────────
+    // .autoclose <HH:MM | off>
+    if (cmd === "autoclose") {
+      const val = rest.trim();
+      if (!val) {
+        const cur = getGroupSchedule(jid).close || "Nonaktif";
+        return reply(
+          `Format: *${prefix}autoclose <HH:MM>* atau *${prefix}autoclose off*\n\n` +
+          `Contoh:\n• *${prefix}autoclose 22:00* (tutup otomatis jam 10 malam)\n` +
+          `• *${prefix}autoclose off* (matikan auto-close)\n\n` +
+          `Jadwal saat ini: *${cur}*`
+        );
+      }
+      if (val.toLowerCase() === "off") {
+        setGroupSchedule(jid, "close", "off");
+        return reply(`✅ Auto-close otomatis dimatikan.`);
+      }
+      if (!/^([01]\d|2[0-3]):([0-5]\d)$/.test(val)) {
+        return reply(`⚠️ Format jam salah! Gunakan format 24 jam *HH:MM* (contoh: 22:00 atau 23:30).`);
+      }
+      setGroupSchedule(jid, "close", val);
+      return reply(`✅ Jadwal *Auto-Close* diset ke jam *${val}* WIB.\nGrup akan ditutup otomatis setiap jam tersebut.`);
+    }
+
+    // .autoopen <HH:MM | off>
+    if (cmd === "autoopen") {
+      const val = rest.trim();
+      if (!val) {
+        const cur = getGroupSchedule(jid).open || "Nonaktif";
+        return reply(
+          `Format: *${prefix}autoopen <HH:MM>* atau *${prefix}autoopen off*\n\n` +
+          `Contoh:\n• *${prefix}autoopen 06:00* (buka otomatis jam 6 pagi)\n` +
+          `• *${prefix}autoopen off* (matikan auto-open)\n\n` +
+          `Jadwal saat ini: *${cur}*`
+        );
+      }
+      if (val.toLowerCase() === "off") {
+        setGroupSchedule(jid, "open", "off");
+        return reply(`✅ Auto-open otomatis dimatikan.`);
+      }
+      if (!/^([01]\d|2[0-3]):([0-5]\d)$/.test(val)) {
+        return reply(`⚠️ Format jam salah! Gunakan format 24 jam *HH:MM* (contoh: 06:00 atau 07:30).`);
+      }
+      setGroupSchedule(jid, "open", val);
+      return reply(`✅ Jadwal *Auto-Open* diset ke jam *${val}* WIB.\nGrup akan dibuka otomatis setiap jam tersebut.`);
+    }
+
+    // .schedule / .cekschedule
+    if (cmd === "schedule" || cmd === "cekschedule") {
+      const sched   = getGroupSchedule(jid);
+      const isSchedOn = getGroupToggle(jid, "autoSchedule", true);
+      return reply(
+        `╭────────────୨ৎ────────────╮\n` +
+        `𐙚 𝗝𝗔𝗗𝗪𝗔𝗟 𝗕𝗨𝗞𝗔 & 𝗧𝗨𝗧𝗨𝗣 𐙚\n` +
+        `╰────────────୨ৎ────────────╯\n` +
+        `\n` +
+        `Status Auto-Schedule: *${isSchedOn ? "✅ AKTIF" : "❌ NONAKTIF"}*\n` +
+        `🔓 *Auto-Open*  : ${sched.open || "Nonaktif"}\n` +
+        `🔒 *Auto-Close* : ${sched.close || "Nonaktif"}\n\n` +
+        `Ubah jadwal:\n` +
+        `• *${prefix}autoopen 06:00*\n` +
+        `• *${prefix}autoclose 22:00*\n` +
+        `• *${prefix}autoschedule on/off*`
+      );
+    }
+
+    // ─── HEADER & PRODUK CRUD ───────────────────────────────────────────────
+    // .setheader <teks>
     if (cmd === "setheader") {
       if (!rest.trim()) {
         return reply(
@@ -494,7 +1018,7 @@ async function handleMessage(sock, msg) {
       return reply(`✅ Header berhasil diubah menjadi:\n𐙚 ${data.headerText} 𐙚\n\nKetik *list* untuk cek hasilnya.`);
     }
 
-    // ---- .editlist <kode> <isi konten> ----
+    // .editlist <kode> <isi konten>
     if (cmd === "editlist") {
       if (!rest.trim()) {
         return reply(
@@ -504,13 +1028,11 @@ async function handleMessage(sock, msg) {
           `_Kalau sudah ada → diedit/diganti_`
         );
       }
-      // Cari kode produk dari awal teks
       let key = matchCodePrefix(rest);
       let content;
       if (key) {
         content = rest.slice(key.length).replace(/^[\s]*/, "");
       } else {
-        // Coba ambil kata pertama sebagai kode
         const m = rest.match(/^(\S+)[\s]+([\s\S]*)$/);
         if (!m) return reply(`Format: *${prefix}editlist <kode produk> <isi konten>*`);
         key     = m[1].toLowerCase();
@@ -518,18 +1040,16 @@ async function handleMessage(sock, msg) {
       }
       if (!content || !content.trim()) return reply(`Isi konten kosong. Format: *${prefix}editlist <kode> <isi konten>*`);
       if (!data.commands[key]) {
-        // Produk belum ada, buat sekaligus
         data.commands[key] = { name: key.toUpperCase(), content: content.replace(/\s+$/, "") };
         saveData();
         return reply(`✅ Produk *${key.toUpperCase()}* dibuat dan isinya diset.\nCek: ketik *${key}*`);
       }
-      // Produk sudah ada, update isinya
       data.commands[key].content = content.replace(/\s+$/, "");
       saveData();
       return reply(`✅ Isi produk *${data.commands[key].name}* diperbarui.\nCek: ketik *${key}*`);
     }
 
-    // ---- .add command <nama> / .add namastore <nama> ----
+    // .add command <nama> / .add namastore <nama>
     if (cmd === "add") {
       const restLow = rest.toLowerCase();
 
@@ -556,7 +1076,7 @@ async function handleMessage(sock, msg) {
       return reply(`Format:\n*${prefix}add command <nama>* — buat produk baru\n*${prefix}add namastore <nama>* — set nama store`);
     }
 
-    // ---- .del / .hapus ----
+    // .del / .hapus
     if (cmd === "del" || cmd === "hapus") {
       const key = matchCodePrefix(rest) || rest.trim().toLowerCase();
       if (data.commands[key]) {
@@ -568,7 +1088,7 @@ async function handleMessage(sock, msg) {
       return reply(`Produk *${rest.trim()}* tidak ditemukan. Lihat *${prefix}cmds*`);
     }
 
-    // ---- .rename <kode> <nama baru> ----
+    // .rename <kode> <nama baru>
     if (cmd === "rename") {
       const key = matchCodePrefix(rest);
       if (!key) return reply(`Format: *${prefix}rename <kode> <nama baru>*\n(kode harus produk yang sudah ada)`);
@@ -585,9 +1105,9 @@ async function handleMessage(sock, msg) {
       return reply(`✅ *${key}* diganti jadi *${newName.toUpperCase()}*.\nKode baru: *${newKey}*`);
     }
 
-    // ---- .cmds ----
+    // .cmds / .list admin
     if (cmd === "cmds" || cmdFull === "list admin") {
-      const keys = Object.keys(data.commands).sort();
+      const keys = Object.keys(data.commands || {}).sort();
       const storeName = data.storeName || "Avez Store";
       if (!keys.length) return reply(`Belum ada produk. Tambah dengan *${prefix}add command <nama>*`);
       let out = `📦 *SEMUA PRODUK — ${storeName}*\n\n`;
@@ -599,7 +1119,8 @@ async function handleMessage(sock, msg) {
       return reply(out);
     }
 
-    // ---- .setwelcome <isi pesan> ----
+    // ─── WELCOME MESSAGE SETTINGS ───────────────────────────────────────────
+    // .setwelcome <isi pesan>
     if (cmd === "setwelcome") {
       if (!rest.trim()) {
         return reply(
@@ -614,39 +1135,36 @@ async function handleMessage(sock, msg) {
       return reply(`✅ Welcome message berhasil diubah!\n\nPreview:\n\n${buildWelcome(sender)}`, { mentions: [sender] });
     }
 
-    // ---- .resetwelcome ----
+    // .resetwelcome
     if (cmd === "resetwelcome") {
       data.welcomeText = "";
       saveData();
       return reply(`✅ Welcome message dikembalikan ke default.\n\nPreview:\n\n${buildWelcome(sender)}`, { mentions: [sender] });
     }
 
-    // ---- .welcometest ----
+    // .welcometest
     if (cmd === "welcometest") {
       const welcomeMsg = buildWelcome(sender);
       return reply(welcomeMsg, { mentions: [sender] });
     }
 
-    // ---- .proses — kirim pesan proses ke grup ----
+    // ─── STATUS PESANAN (.PROSES & .DONE) ───────────────────────────────────
+    // .proses
     if (cmd === "proses") {
       return reply(buildProses());
     }
 
-    // ---- .done — kirim pesan done ke grup ----
+    // .done
     if (cmd === "done") {
       return reply(buildDone());
     }
 
-    // ---- .setproses <isi pesan> — ubah isi pesan .proses ----
+    // .setproses <isi pesan>
     if (cmd === "setproses") {
       if (!rest.trim()) {
         return reply(
           `Format: *${prefix}setproses <isi pesan>*\n\n` +
-          `Placeholder yang bisa dipakai:\n` +
-          `• *{store}* — nama store\n` +
-          `• *{date}* — tanggal sekarang\n` +
-          `• *{time}* — jam sekarang\n\n` +
-          `Contoh:\n${prefix}setproses 🔄 Order kamu lagi *DIPROSES* ya!\n📅 {date} • ⏰ {time}\nTunggu sebentar~ ✨\n\n_— {store}_\n\n` +
+          `Placeholder:\n• *{store}*, *{date}*, *{time}*\n\n` +
           `_Gunakan *${prefix}resetproses* untuk kembali ke default._`
         );
       }
@@ -655,16 +1173,12 @@ async function handleMessage(sock, msg) {
       return reply(`✅ Pesan proses berhasil diubah!\n\nPreview:\n\n${buildProses()}`);
     }
 
-    // ---- .setdone <isi pesan> — ubah isi pesan .done ----
+    // .setdone <isi pesan>
     if (cmd === "setdone") {
       if (!rest.trim()) {
         return reply(
           `Format: *${prefix}setdone <isi pesan>*\n\n` +
-          `Placeholder yang bisa dipakai:\n` +
-          `• *{store}* — nama store\n` +
-          `• *{date}* — tanggal sekarang\n` +
-          `• *{time}* — jam sekarang\n\n` +
-          `Contoh:\n${prefix}setdone ✅ Order kamu sudah *DONE*!\n📅 {date} • ⏰ {time}\nMakasih ya 🎀\n\n_— {store}_\n\n` +
+          `Placeholder:\n• *{store}*, *{date}*, *{time}*\n\n` +
           `_Gunakan *${prefix}resetdone* untuk kembali ke default._`
         );
       }
@@ -673,21 +1187,21 @@ async function handleMessage(sock, msg) {
       return reply(`✅ Pesan done berhasil diubah!\n\nPreview:\n\n${buildDone()}`);
     }
 
-    // ---- .resetproses — reset pesan proses ke default ----
+    // .resetproses
     if (cmd === "resetproses") {
       data.prosesText = "";
       saveData();
       return reply(`✅ Pesan proses dikembalikan ke default.\n\nPreview:\n\n${buildProses()}`);
     }
 
-    // ---- .resetdone — reset pesan done ke default ----
+    // .resetdone
     if (cmd === "resetdone") {
       data.doneText = "";
       saveData();
       return reply(`✅ Pesan done dikembalikan ke default.\n\nPreview:\n\n${buildDone()}`);
     }
 
-    // ---- .broadcast <pesan> — owner only ----
+    // ─── BROADCAST (OWNER ONLY) ─────────────────────────────────────────────
     if (cmd === "broadcast" || cmd === "bc") {
       if (!isOwner(sender)) return reply("🚫 Fitur broadcast hanya untuk owner.");
       if (!jid.endsWith("@g.us")) return reply("Broadcast hanya bisa dari dalam grup.");
@@ -723,51 +1237,53 @@ async function handleMessage(sock, msg) {
     }
     return reply(`📦 *${c.name}* belum ada isinya. Coming soon ya! 🩰`);
   }
-  // kalau bukan list / produk / command -> diam
 }
 
-// ─── Admin Help ───────────────────────────────────────────────────────────────
+// ─── Admin Help Menu ──────────────────────────────────────────────────────────
 function adminHelp(prefix = ".") {
   return (
     `╭────────────୨ৎ────────────╮\n` +
-    `𐙚 𝗕𝗔𝗡𝗧𝗨𝗔𝗡 𝗔𝗗𝗠𝗜𝗡 𐙚\n` +
+    `𐙚 𝗕𝗔𝗡𝗧𝗨𝗔𝗡 & 𝗖𝗢𝗠𝗠𝗔𝗡𝗗 𐙚\n` +
     `╰────────────୨ৎ────────────╯\n\n` +
-    "━━━ *UNTUK MEMBER* ━━━\n" +
+    `━━━ 🛍️ *UNTUK MEMBER* ━━━\n` +
     `• Ketik *list* — lihat katalog produk\n` +
-    `• Ketik *nama produk* (mis: capcut) — lihat harga/isi\n\n` +
-    "━━━ *UNTUK ADMIN* ━━━\n" +
-    `*${prefix}add command <nama>* — buat produk baru\n` +
-    `*${prefix}editlist <kode> <isi>* — isi/edit konten produk\n` +
-    `*${prefix}setheader <teks>* — set header tampilan list\n` +
-    `*${prefix}add namastore <nama>* — set nama store\n` +
-    `*${prefix}del <kode>* — hapus produk\n` +
-    `*${prefix}rename <kode> <nama baru>* — ganti nama\n` +
-    `*${prefix}cmds* — daftar semua produk\n` +
-    `*${prefix}setwelcome <pesan>* — ubah welcome message\n` +
-    `*${prefix}resetwelcome* — reset welcome ke default\n` +
-    `*${prefix}welcometest* — preview welcome message\n` +
-    `*${prefix}broadcast <pesan>* — broadcast (owner only)\n` +
-    `*${prefix}ping* — cek status bot\n\n` +
-    `━━━ *STATUS PESANAN* ━━━\n` +
-    `*${prefix}proses* — kirim notif pesanan diproses\n` +
-    `*${prefix}done* — kirim notif pesanan selesai\n` +
-    `*${prefix}setproses <pesan>* — ubah isi pesan proses\n` +
-    `*${prefix}setdone <pesan>* — ubah isi pesan done\n` +
-    `*${prefix}resetproses* — reset pesan proses ke default\n` +
-    `*${prefix}resetdone* — reset pesan done ke default\n\n` +
-    "━━━ *CONTOH* ━━━\n" +
-    `*1. Buat produk:*\n` +
-    `${prefix}add command capcut\n\n` +
-    `*2. Isi konten produk:*\n` +
-    `${prefix}editlist capcut\n` +
-    `୨୧ 𝗖𝗔𝗣𝗖𝗨𝗧 𝗣𝗥𝗢 — 𝗦𝗛𝗔𝗥𝗜𝗡𝗚\n` +
-    `┊ 𐙚 𝟩 𝗗𝗔𝗬 ── 𝗥𝗽𝟨.𝟧𝟢𝟢\n` +
-    `┊ 𐙚 𝟣 𝗕𝗨𝗟𝗔𝗡 ── 𝗥𝗽𝟤𝟢.𝟢𝟢𝟢\n\n` +
-    `*3. Set header list:*\n` +
-    `${prefix}setheader ✨ PREMIUM STORE ✨\n\n` +
-    `*4. Set nama store:*\n` +
-    `${prefix}add namastore AVEZ STORE\n\n` +
-    "_Isi boleh banyak baris, langsung enter_\n\n" +
+    `• Ketik *<nama produk>* (mis: capcut) — lihat isi produk\n\n` +
+    `━━━ ⚙️ *SETTING & STATUS BOT* ━━━\n` +
+    `• *${prefix}status* / *${prefix}settings* — status ON/OFF fitur bot\n` +
+    `• *${prefix}ping* — cek respon bot\n\n` +
+    `━━━ 🔘 *SWITCH TOGGLE (ON / OFF)* ━━━\n` +
+    `• *${prefix}welcome on / off* — saklar sambutan member baru\n` +
+    `• *${prefix}out on / off* — saklar ucapan member keluar\n` +
+    `• *${prefix}autogreet on / off* — saklar auto sapaan halo/hai\n` +
+    `• *${prefix}autoschedule on / off* — saklar auto buka/tutup\n\n` +
+    `━━━ 🚪 *BUKA & TUTUP GRUP* ━━━\n` +
+    `• *${prefix}open* / *${prefix}buka* [catatan] — buka grup sekarang\n` +
+    `• *${prefix}close* / *${prefix}tutup* [alasan] — tutup grup sekarang\n` +
+    `• *${prefix}autoopen <HH:MM / off>* — set jam buka otomatis (cth: 06:00)\n` +
+    `• *${prefix}autoclose <HH:MM / off>* — set jam tutup otomatis (cth: 22:00)\n` +
+    `• *${prefix}schedule* — cek status jadwal buka & tutup\n` +
+    `• *${prefix}setopen <pesan>* / *${prefix}resetopen* — atur teks buka\n` +
+    `• *${prefix}setclose <pesan>* / *${prefix}resetclose* — atur teks tutup\n` +
+    `• *${prefix}opentest* / *${prefix}closetest* — preview notifikasi\n\n` +
+    `━━━ 💬 *WELCOME & OUT MESSAGE* ━━━\n` +
+    `• *${prefix}setwelcome <pesan>* — ubah pesan sambutan\n` +
+    `• *${prefix}resetwelcome* / *${prefix}welcometest*\n` +
+    `• *${prefix}setout <pesan>* — ubah pesan member keluar\n` +
+    `• *${prefix}resetout* / *${prefix}outtest*\n\n` +
+    `━━━ 📦 *MANAJEMEN PRODUK* ━━━\n` +
+    `• *${prefix}add command <nama>* — buat produk baru\n` +
+    `• *${prefix}editlist <kode> <isi>* — isi/edit konten produk\n` +
+    `• *${prefix}del <kode>* — hapus produk\n` +
+    `• *${prefix}rename <kode> <nama baru>* — ganti nama/kode\n` +
+    `• *${prefix}cmds* — lihat seluruh kode produk\n` +
+    `• *${prefix}setheader <teks>* — set judul header list\n` +
+    `• *${prefix}add namastore <nama>* — ubah nama store\n\n` +
+    `━━━ 📑 *STATUS PESANAN* ━━━\n` +
+    `• *${prefix}proses* & *${prefix}done* — kirim notifikasi order\n` +
+    `• *${prefix}setproses <pesan>* & *${prefix}setdone <pesan>*\n` +
+    `• *${prefix}resetproses* & *${prefix}resetdone*\n\n` +
+    `━━━ 📢 *BROADCAST (OWNER)* ━━━\n` +
+    `• *${prefix}broadcast <pesan>* — tag seluruh member grup\n\n` +
     `\`\`\`    𐙚 𝗔𝗩𝗘𝗭 𝗦𝗧𝗢𝗥𝗘 𝗕𝗢𝗧 𐙚\`\`\``
   );
 }

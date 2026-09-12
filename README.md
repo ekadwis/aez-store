@@ -1,6 +1,6 @@
-# ⚡ Zippy Store — WhatsApp Bot
+# ⚡ AVEZ STORE — WhatsApp Catalog & Management Bot
 
-Bot katalog produk WhatsApp berbasis Baileys.
+Bot katalog produk WhatsApp berbasis Baileys dengan manajemen grup, switch fitur ON/OFF, buka/tutup grup otomatis, dan custom template pesan.
 
 ---
 
@@ -35,35 +35,26 @@ Harus muncul versi 18 ke atas, misal: `v20.x.x`
 ### Langkah 3 — Salin file bot ke HP
 
 **Opsi A — Upload lewat Airdrop/sharing file:**
-- Salin folder `zippy-bot` ke HP kamu
+- Salin folder `aez-wabot` ke HP kamu
 - Di Termux, akses folder tersebut
 
 **Opsi B — Buat folder manual di Termux:**
 ```bash
-mkdir -p ~/zippy-bot
-cd ~/zippy-bot
+mkdir -p ~/aez-wabot
+cd ~/aez-wabot
 ```
-Lalu copy semua file (`bot.js`, `package.json`, `settings.json`) ke folder ini.
-
-Kalau pakai file manager HP, folder Termux ada di:
-`/data/data/com.termux/files/home/zippy-bot/`
-
-Atau aktifkan akses storage dulu:
-```bash
-termux-setup-storage
-```
-Nanti bisa akses dari `/sdcard/`
+Lalu copy semua file (`bot.js`, `package.json`, `settings.json`, `data.json`) ke folder ini.
 
 ---
 
 ### Langkah 4 — Install library Node.js
 
 ```bash
-cd ~/zippy-bot
+cd ~/aez-wabot
 npm install
 ```
 
-Tunggu sampai selesai (butuh beberapa menit pertama kali).
+Tunggu sampai selesai.
 
 ---
 
@@ -76,9 +67,9 @@ nano settings.json
 Ganti bagian ini:
 ```json
 "botNumber": "0877XXXXXXXX",
-"ownerNumbers": ["0877XXXXXXXX"]
+"ownerNumbers": ["0822XXXXXXXX"]
 ```
-Isi dengan **nomor HP yang akan dipakai sebagai bot** (yang akan scan QR).
+Isi dengan **nomor HP yang akan dipakai sebagai bot** (yang akan scan QR) dan **nomor owner**.
 
 Simpan: tekan `Ctrl+X` → `Y` → `Enter`
 
@@ -90,14 +81,14 @@ Simpan: tekan `Ctrl+X` → `Y` → `Enter`
 node bot.js
 ```
 
-Akan muncul QR code di terminal. **Scan QR ini menggunakan WhatsApp nomor bot** (bukan nomor kamu sendiri, tapi nomor yang kamu set di `botNumber`).
+Akan muncul QR code di terminal. **Scan QR ini menggunakan WhatsApp nomor bot**.
 
 Caranya:
 1. Buka WA nomor bot
 2. Ketuk ⋮ (titik tiga) → Perangkat Tertaut → Tautkan Perangkat
 3. Scan QR di Termux
 
-Kalau berhasil muncul: `✅ ZIPPY STORE BOT TERHUBUNG!`
+Kalau berhasil muncul: `✅ AVEZ STORE BOT TERHUBUNG!`
 
 ---
 
@@ -111,84 +102,106 @@ pkg install screen -y
 
 Jalankan bot dalam screen:
 ```bash
-screen -S zippy
-cd ~/zippy-bot
+screen -S avezbot
+cd ~/aez-wabot
 node bot.js
 ```
 
 Untuk minimize screen (bot tetap jalan): tekan `Ctrl+A` lalu `D`
 
-Untuk balik lagi ke bot:
+Untuk kembali ke bot:
 ```bash
-screen -r zippy
+screen -r avezbot
 ```
 
 ---
 
-## 📋 Perintah Bot
+## 📋 Daftar Perintah Lengkap
 
-### Untuk Member
+### 🛍️ Untuk Member
 | Ketik | Fungsi |
 |-------|--------|
-| `list` | Lihat semua produk |
-| `netflix` | Lihat isi produk "netflix" |
-| `halo` / `hai` | Bot balas sapaan |
-
-### Untuk Admin Grup
-| Perintah | Fungsi |
-|----------|--------|
-| `.add command netflix` | Buat produk baru |
-| `.add isi netflix NETFLIX\n7 hari: 18rb` | Isi/update produk |
-| `.edit netflix isi baru...` | Edit isi produk |
-| `.del netflix` | Hapus produk |
-| `.rename netflix nflx` | Ganti nama/kode |
-| `.cmds` | Lihat semua produk (incl. kosong) |
-| `.broadcast pesan` | Broadcast ke member (owner only) |
-| `.ping` | Cek status bot |
-| `.help` | Bantuan |
+| `list` | Melihat katalog produk lengkap |
+| `<nama produk>` | Melihat detail/isi produk (contoh: `netflix`, `capcut`) |
+| `halo` / `hai` / `p` | Sapaan otomatis dari bot |
 
 ---
 
-## 🔧 Troubleshooting
+### ⚙️ Setting Status & Switch Toggle (Admin Only)
+| Perintah | Fungsi |
+|----------|--------|
+| `.status` / `.settings` | Menampilkan dashboard status ON/OFF semua fitur & jadwal |
+| `.welcome on / off` | Mengaktifkan / mematikan sambutan member baru masuk |
+| `.out on / off` | Mengaktifkan / mematikan pesan perpisahan saat member keluar |
+| `.autogreet on / off` | Mengaktifkan / mematikan respon sapaan otomatis (halo/hai) |
+| `.autoschedule on / off` | Mengaktifkan / mematikan jadwal buka/tutup grup otomatis |
+| `.ping` | Cek status & latency bot |
+| `.help` | Menampilkan panduan command admin |
 
-**Error: `settings.json tidak ditemukan`**
-→ Pastikan file `settings.json` ada di folder yang sama dengan `bot.js`
+---
 
-**QR tidak muncul / bot tidak konek**
-→ Hapus folder `auth` lalu jalankan ulang:
-```bash
-rm -rf auth
-node bot.js
-```
+### 🚪 Buka & Tutup Grup (Manual & Terjadwal)
+| Perintah | Fungsi |
+|----------|--------|
+| `.open` / `.buka` [catatan] | Membuka grup secara manual (semua member bisa kirim pesan) |
+| `.close` / `.tutup` [alasan] | Menutup grup secara manual (hanya admin yang bisa kirim pesan) |
+| `.autoopen <HH:MM / off>` | Mengatur jam grup dibuka otomatis (contoh: `.autoopen 06:00`) |
+| `.autoclose <HH:MM / off>` | Mengatur jam grup ditutup otomatis (contoh: `.autoclose 22:00`) |
+| `.schedule` | Cek jam jadwal buka/tutup grup saat ini |
+| `.setopen <pesan>` | Mengubah template notifikasi saat grup dibuka |
+| `.resetopen` / `.opentest` | Reset ke default / uji coba preview pesan buka |
+| `.setclose <pesan>` | Mengubah template notifikasi saat grup ditutup |
+| `.resetclose` / `.closetest` | Reset ke default / uji coba preview pesan tutup |
 
-**Bot tiba-tiba mati**
-→ Jalankan ulang dengan `node bot.js`
-→ Gunakan `screen` agar tidak mati saat Termux di-minimize
+---
 
-**`pkg install` gagal**
-→ Coba:
-```bash
-pkg update -y
-termux-change-repo
-```
-Pilih mirror yang paling dekat (misal Cloudflare atau Indonesia)
+### 💬 Welcome & Out/Leave Message
+| Perintah | Fungsi |
+|----------|--------|
+| `.setwelcome <pesan>` | Kustomisasi template sambutan member baru |
+| `.resetwelcome` / `.welcometest` | Reset sambutan ke default / uji coba preview |
+| `.setout <pesan>` | Kustomisasi template ucapan member keluar grup |
+| `.resetout` / `.outtest` | Reset pesan keluar ke default / uji coba preview |
 
-**npm install sangat lambat**
-→ Normal di HP. Tunggu saja, biasanya 5-10 menit pertama kali.
+*Placeholder yang didukung:* `{member}`, `{store}`, `{date}`, `{time}`.
+
+---
+
+### 📦 Manajemen Katalog Produk
+| Perintah | Fungsi |
+|----------|--------|
+| `.add command <nama>` | Membuat produk baru |
+| `.editlist <kode> <isi>` | Mengisi / mengedit pricelist produk |
+| `.del <kode>` / `.hapus <kode>` | Menghapus produk |
+| `.rename <kode> <nama baru>` | Mengganti nama / kode produk |
+| `.cmds` | Melihat seluruh produk & status kelengkapan isinya |
+| `.setheader <teks>` | Mengubah judul header pada menu `list` |
+| `.add namastore <nama>` | Mengubah nama toko |
+
+---
+
+### 📑 Status Pesanan & Broadcast
+| Perintah | Fungsi |
+|----------|--------|
+| `.proses` | Mengirim pesan status pesanan sedang diproses |
+| `.done` | Mengirim pesan status pesanan selesai |
+| `.setproses <pesan>` / `.resetproses` | Kustomisasi / reset pesan proses |
+| `.setdone <pesan>` / `.resetdone` | Kustomisasi / reset pesan done |
+| `.broadcast <pesan>` | Mengirim pesan pengumuman dengan tag all member (owner only) |
 
 ---
 
 ## 📂 Struktur File
 
 ```
-zippy-bot/
-├── bot.js          ← kode utama bot
-├── settings.json   ← konfigurasi (nomor HP, prefix, dll)
+aez-wabot/
+├── bot.js          ← kode utama bot & scheduler
+├── settings.json   ← konfigurasi (nomor HP, prefix, token Gist)
 ├── package.json    ← daftar library
-├── data.json       ← data produk (dibuat otomatis)
-└── auth/           ← session WhatsApp (dibuat otomatis)
+├── data.json       ← database lokal (produk, template teks, setting toggle & jadwal)
+└── auth/           ← sesi login WhatsApp (dibuat otomatis)
 ```
 
 ---
 
-⚡ _Zippy Store — Fast & Trusted_
+⚡ _AVEZ STORE — Fast, Safe & Trusted_
