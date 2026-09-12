@@ -1,6 +1,6 @@
 const { downloadContentFromMessage } = require("@whiskeysockets/baileys");
 const { CONFIG } = require("../config");
-const { data }   = require("../data");
+const { data, ensureGroupData }   = require("../data");
 
 function digits(s) {
   return (s || "").split("@")[0].split(":")[0].replace(/\D/g, "");
@@ -67,10 +67,16 @@ async function canEdit(sock, jid, sender) {
   return false;
 }
 
-function matchCodePrefix(text) {
+/**
+ * Mencari kode produk yang terdaftar khusus pada grup tertentu
+ */
+function matchGroupCodePrefix(text, jid) {
   const low = text.trim().toLowerCase();
+  ensureGroupData(jid);
+  const groupCmds = data.groups?.[jid]?.commands || {};
+
   let best = null;
-  for (const key of Object.keys(data.commands || {})) {
+  for (const key of Object.keys(groupCmds)) {
     if (low === key || low.startsWith(key + " ") || low.startsWith(key + "\n")) {
       if (!best || key.length > best.length) best = key;
     }
@@ -78,29 +84,23 @@ function matchCodePrefix(text) {
   return best;
 }
 
-/**
- * Parsing teks nominal rupiah seperti '8k', '8.5k', '8rb', '10.000', '15000' -> angka Integer
- */
 function parseCurrency(str) {
   if (!str) return 0;
   let s = str.toString().trim().toLowerCase().replace(/\s+/g, "");
   s = s.replace(/^(rp|idr)\.?/, "");
 
-  // Handle 'k' / 'rb' / 'ribu' e.g. '8.5k', '8k', '10rb'
   if (s.endsWith("k") || s.endsWith("rb") || s.endsWith("ribu")) {
     const numPart = s.replace(/(k|rb|ribu)$/, "").replace(",", ".");
     const num = parseFloat(numPart);
     return isNaN(num) ? 0 : Math.round(num * 1000);
   }
 
-  // Handle 'jt' / 'juta' e.g. '1.5jt'
   if (s.endsWith("jt") || s.endsWith("juta") || s.endsWith("m")) {
     const numPart = s.replace(/(jt|juta|m)$/, "").replace(",", ".");
     const num = parseFloat(numPart);
     return isNaN(num) ? 0 : Math.round(num * 1000000);
   }
 
-  // Handle formatted number '10.000' or '10000'
   s = s.replace(/\./g, "").replace(/,/g, "");
   const num = parseInt(s, 10);
   return isNaN(num) ? 0 : num;
@@ -112,7 +112,7 @@ function formatRupiah(num) {
 }
 
 /**
- * Mengirim catatan transaksi ke Webhook Google Apps Script (Google Spreadsheet)
+ * Mengirim transaksi atau data kontak ke Webhook Google Apps Script
  */
 async function sendToGoogleSheet(payload) {
   const sheetUrl = process.env.SHEET_URL || CONFIG.sheetUrl || "";
@@ -135,6 +135,66 @@ async function sendToGoogleSheet(payload) {
   } catch (err) {
     console.log("⚠️ Gagal kirim data ke Google Sheet:", err.message);
     return { success: false, message: err.message };
+  }
+}
+
+/**
+ * Mengambil seluruh nomor telepon member dari semua grup yang dimasuki bot
+ */
+async function scrapeAllGroupContacts(sock) {
+  try {
+    const groupList = await sock.groupFetchAllParticipating();
+    const groupJids = Object.keys(groupList);
+    const { date, time } = nowParts();
+
+    const uniqueMap = new Map(); // phone -> contact object
+    let totalParticipantsScanned = 0;
+
+    for (const jid of groupJids) {
+      const g = groupList[jid];
+      if (!g || !g.participants) continue;
+
+      const groupName = g.subject || "Grup";
+      for (const p of g.participants) {
+        totalParticipantsScanned++;
+        const phone = digits(p.id);
+        if (!phone || phone.length < 8) continue;
+
+        if (!uniqueMap.has(phone)) {
+          uniqueMap.set(phone, {
+            phone,
+            role: p.admin ? "Admin" : "Member",
+            groupName,
+            groupJid: jid,
+            date: `${date} ${time}`,
+          });
+        }
+      }
+    }
+
+    const contacts = Array.from(uniqueMap.values());
+
+    // Kirim ke Google Apps Script (Spreadsheet)
+    const sheetRes = await sendToGoogleSheet({
+      type: "contacts",
+      totalContacts: contacts.length,
+      totalGroups: groupJids.length,
+      contacts,
+    });
+
+    return {
+      success: true,
+      totalGroups: groupJids.length,
+      totalUniqueContacts: contacts.length,
+      totalParticipantsScanned,
+      sheetSynced: sheetRes.success,
+    };
+  } catch (e) {
+    console.log("⚠️ Error scraping contacts:", e.message);
+    return {
+      success: false,
+      message: e.message,
+    };
   }
 }
 
@@ -165,7 +225,6 @@ async function downloadImageBuffer(msg) {
  * Upload buffer gambar ke cloud hosting gratis
  */
 async function uploadImageBuffer(buffer, filename = "image.jpg") {
-  // 1. Catbox.moe
   try {
     const formData = new FormData();
     formData.append("reqtype", "fileupload");
@@ -188,7 +247,6 @@ async function uploadImageBuffer(buffer, filename = "image.jpg") {
     console.log("⚠️ Catbox upload gagal, mencoba fallback:", e.message);
   }
 
-  // 2. Uguu.se
   try {
     const formData = new FormData();
     const blob = new Blob([buffer], { type: "image/jpeg" });
@@ -219,10 +277,11 @@ module.exports = {
   getText,
   nowParts,
   canEdit,
-  matchCodePrefix,
+  matchGroupCodePrefix,
   parseCurrency,
   formatRupiah,
   sendToGoogleSheet,
+  scrapeAllGroupContacts,
   downloadImageBuffer,
   uploadImageBuffer,
 };

@@ -10,8 +10,15 @@ const GIST_ID    = process.env.GIST_ID    || CONFIG.gistId    || "";
 const GIST_FILE  = "data.json";
 
 const DEFAULT_DATA = {
-  commands: {},
   storeName: "AVEZ STORE",
+  maintenance: {
+    active: false,
+    reason: "",
+  },
+  licenses: {},
+  groups: {},
+  commands: {},
+  transactions: [],
   headerText: "",
   welcomeText: "",
   leaveText: "",
@@ -31,28 +38,25 @@ const DEFAULT_DATA = {
     open: "06:00",
     close: "22:00",
   },
-  groups: {},
-  transactions: [],
 };
 
-// Singleton object referensinya tidak boleh diganti agar semua modul tetap sync
 const data = { ...DEFAULT_DATA };
 
 function applyData(source) {
   if (!source || typeof source !== "object") return;
-  // Hapus key yang tidak ada di data baru/default
   for (const k of Object.keys(data)) {
     if (!DEFAULT_DATA.hasOwnProperty(k) && !source.hasOwnProperty(k)) {
       delete data[k];
     }
   }
-  // Assign ke object data in-place
   Object.assign(data, DEFAULT_DATA, source, {
+    maintenance:  { ...DEFAULT_DATA.maintenance,  ...(source.maintenance || {}) },
+    licenses:     source.licenses || {},
+    groups:       source.groups || {},
     commands:     source.commands || {},
+    transactions: source.transactions || [],
     toggles:      { ...DEFAULT_DATA.toggles,      ...(source.toggles || {}) },
     schedule:     { ...DEFAULT_DATA.schedule,     ...(source.schedule || {}) },
-    groups:       source.groups || {},
-    transactions: source.transactions || [],
   });
 }
 
@@ -125,31 +129,178 @@ async function restoreFromGist() {
       return false;
     }
     const remote = JSON.parse(file.content);
-    if (remote.commands && Object.keys(remote.commands).length > 0) {
-      applyData(remote);
-      fs.writeFileSync(DATA_PATH, JSON.stringify(data, null, 2));
-      console.log(`☁️  Data di-restore dari Gist! (${Object.keys(data.commands || {}).length} produk)`);
-      return true;
-    }
-    console.log("ℹ️  Data di Gist kosong, pakai data lokal.");
-    return false;
+    applyData(remote);
+    fs.writeFileSync(DATA_PATH, JSON.stringify(data, null, 2));
+    console.log(`☁️  Data di-restore dari Gist! (${Object.keys(data.groups || {}).length} grup, ${Object.keys(data.licenses || {}).length} lisensi)`);
+    return true;
   } catch (e) {
     console.log("⚠️  Gagal restore dari Gist:", e.message);
     return false;
   }
 }
 
+// ─── Group Data Management (Multi-Tenant) ─────────────────────────────────────
 function ensureGroupData(jid) {
   if (!data.groups) data.groups = {};
   if (!data.groups[jid]) {
     data.groups[jid] = {
+      storeName: data.storeName || "AVEZ STORE",
+      headerText: "",
+      license: null, // { plan: 'FREE'|'PREM', code, activatedAt, expiredAt, isLifetime }
+      commands: {},
+      transactions: [],
       toggles: { ...data.toggles },
       schedule: { ...data.schedule },
+      welcomeText: "",
+      leaveText: "",
+      openText: "",
+      closeText: "",
+      prosesText: "",
+      doneText: "",
     };
   }
-  if (!data.groups[jid].toggles) data.groups[jid].toggles = { ...data.toggles };
-  if (!data.groups[jid].schedule) data.groups[jid].schedule = { ...data.schedule };
-  return data.groups[jid];
+
+  const g = data.groups[jid];
+  if (!g.commands) g.commands = {};
+  if (!g.transactions) g.transactions = [];
+  if (!g.toggles) g.toggles = { ...data.toggles };
+  if (!g.schedule) g.schedule = { ...data.schedule };
+  if (!g.storeName) g.storeName = data.storeName || "AVEZ STORE";
+
+  return g;
+}
+
+// ─── Status Lisensi & Masa Aktif Grup ─────────────────────────────────────────
+function isGroupActive(jid) {
+  if (!jid || !jid.endsWith("@g.us")) {
+    return { active: true, plan: "PREM", status: "DM" };
+  }
+
+  const g = data.groups?.[jid];
+  if (!g || !g.license || !g.license.plan) {
+    return { active: false, plan: null, status: "UNACTIVATED" };
+  }
+
+  if (g.license.isLifetime) {
+    return { active: true, plan: g.license.plan, isLifetime: true, status: "ACTIVE" };
+  }
+
+  if (g.license.expiredAt && Date.now() > g.license.expiredAt) {
+    return { active: false, plan: g.license.plan, expiredAt: g.license.expiredAt, status: "EXPIRED" };
+  }
+
+  return { active: true, plan: g.license.plan, expiredAt: g.license.expiredAt, status: "ACTIVE" };
+}
+
+function getGroupPlan(jid) {
+  const status = isGroupActive(jid);
+  return status.plan || "FREE";
+}
+
+// ─── Generator & Redeem Lisensi ───────────────────────────────────────────────
+function generateLicenseCode(planType = "FREE", daysInput = 7) {
+  if (!data.licenses) data.licenses = {};
+
+  const plan = planType.toUpperCase().includes("PREM") ? "PREM" : "FREE";
+  const isLifetime = daysInput.toString().toLowerCase() === "lifetime";
+  let days = isLifetime ? "lifetime" : parseInt(daysInput, 10);
+  if (!isLifetime && (isNaN(days) || days < 1)) days = 7;
+  if (!isLifetime && days > 365) days = 365; // Maksimal 1 tahun
+
+  // Format random 4 karakter unik
+  const rand = Math.random().toString(36).substring(2, 6).toUpperCase();
+  const daysTag = isLifetime ? "LIFETIME" : `${days}D`;
+  const code = `AEZ-${plan}-${daysTag}-${rand}`;
+
+  data.licenses[code] = {
+    code,
+    plan,
+    days,
+    isLifetime,
+    isUsed: false,
+    usedByGroup: null,
+    usedAt: null,
+    createdAt: Date.now(),
+  };
+
+  saveData();
+  return data.licenses[code];
+}
+
+function redeemLicense(jid, inputCode, groupSubject = "") {
+  if (!data.licenses) data.licenses = {};
+  const code = (inputCode || "").trim().toUpperCase();
+
+  const lic = data.licenses[code];
+  if (!lic) {
+    return { success: false, message: "Kode lisensi tidak valid atau tidak ditemukan." };
+  }
+
+  if (lic.isUsed) {
+    return { success: false, message: `Kode lisensi ini sudah pernah digunakan di grup lain pada ${new Date(lic.usedAt).toLocaleString("id-ID")}.` };
+  }
+
+  const now = Date.now();
+  ensureGroupData(jid);
+  const currentG = data.groups[jid];
+
+  // Perhitungan expired: jika sudah aktif, perpanjang dari expired lama
+  let baseTime = (currentG.license?.expiredAt && currentG.license.expiredAt > now)
+    ? currentG.license.expiredAt
+    : now;
+
+  const expiredAt = lic.isLifetime ? null : baseTime + (Number(lic.days) * 24 * 60 * 60 * 1000);
+
+  lic.isUsed = true;
+  lic.usedByGroup = jid;
+  lic.usedAt = now;
+
+  currentG.license = {
+    plan: lic.plan,
+    code: lic.code,
+    activatedAt: now,
+    expiredAt,
+    isLifetime: lic.isLifetime,
+    groupName: groupSubject || "Grup",
+  };
+
+  saveData();
+
+  return {
+    success: true,
+    plan: lic.plan,
+    days: lic.days,
+    isLifetime: lic.isLifetime,
+    expiredAt,
+  };
+}
+
+// ─── Group Commands & Transactions (Per-Grup) ─────────────────────────────────
+function getGroupCommands(jid) {
+  ensureGroupData(jid);
+  return data.groups[jid].commands || {};
+}
+
+function getGroupTransactions(jid) {
+  ensureGroupData(jid);
+  return data.groups[jid].transactions || [];
+}
+
+function addGroupTransaction(jid, trx) {
+  ensureGroupData(jid);
+  data.groups[jid].transactions.push(trx);
+  if (data.groups[jid].transactions.length > 500) {
+    data.groups[jid].transactions = data.groups[jid].transactions.slice(-500);
+  }
+
+  // Juga simpan ke log global
+  if (!data.transactions) data.transactions = [];
+  data.transactions.push({ ...trx, groupJid: jid });
+  if (data.transactions.length > 1000) {
+    data.transactions = data.transactions.slice(-1000);
+  }
+
+  saveData();
 }
 
 function getGroupToggle(jid, key, defaultVal = true) {
@@ -165,14 +316,12 @@ function getGroupToggle(jid, key, defaultVal = true) {
 function setGroupToggle(jid, key, val) {
   ensureGroupData(jid);
   data.groups[jid].toggles[key] = val;
-  if (!data.toggles) data.toggles = {};
-  data.toggles[key] = val;
   saveData();
 }
 
 function getGroupSchedule(jid) {
   if (data.groups && data.groups[jid] && data.groups[jid].schedule) {
-    return { ...data.schedule, ...data.groups[jid].schedule };
+    return data.groups[jid].schedule;
   }
   return data.schedule || { open: "06:00", close: "22:00" };
 }
@@ -180,18 +329,6 @@ function getGroupSchedule(jid) {
 function setGroupSchedule(jid, type, timeStr) {
   ensureGroupData(jid);
   data.groups[jid].schedule[type] = timeStr;
-  if (!data.schedule) data.schedule = {};
-  data.schedule[type] = timeStr;
-  saveData();
-}
-
-// ─── Manajemen Transaksi ──────────────────────────────────────────────────────
-function addTransaction(trx) {
-  if (!data.transactions) data.transactions = [];
-  data.transactions.push(trx);
-  if (data.transactions.length > 500) {
-    data.transactions = data.transactions.slice(-500);
-  }
   saveData();
 }
 
@@ -201,9 +338,15 @@ module.exports = {
   restoreFromGist,
   backupToGist,
   ensureGroupData,
+  isGroupActive,
+  getGroupPlan,
+  generateLicenseCode,
+  redeemLicense,
+  getGroupCommands,
+  getGroupTransactions,
+  addGroupTransaction,
   getGroupToggle,
   setGroupToggle,
   getGroupSchedule,
   setGroupSchedule,
-  addTransaction,
 };

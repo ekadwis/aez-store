@@ -1,6 +1,6 @@
-# ⚡ AVEZ STORE — WhatsApp Catalog & Management Bot
+# ⚡ AVEZ STORE — WhatsApp Multi-Tenant Store Bot (SaaS)
 
-Bot katalog produk WhatsApp berbasis Baileys dengan arsitektur modular, manajemen grup, switch fitur ON/OFF, buka/tutup grup otomatis, dukungan gambar produk & QRIS payment (Cloud Hosting / URL), auto-reply chat pribadi (DM), serta **pencatatan transaksi reseller & integrasi Google Spreadsheet**.
+Bot WhatsApp katalog & manajemen toko online multi-tenant berbasis Baileys. Dirancang agar 1 nomor bot dapat disewakan ke berbagai grup WhatsApp toko klien dengan sistem lisensi voucher, proteksi masa aktif, watermark, maintenance global, dan scraper kontak member ke Google Spreadsheet.
 
 ---
 
@@ -42,26 +42,50 @@ Scan QR code yang muncul di terminal menggunakan WhatsApp nomor bot.
 
 ## 📊 Integrasi Google Spreadsheet (Apps Script)
 
-Bot ini otomatis mencatat setiap orderan ke Google Spreadsheet secara real-time via Google Apps Script Web App.
+Bot ini otomatis mencatat setiap orderan transaksi dan ekspor kontak member promosi ke Google Spreadsheet via Webhook Google Apps Script.
 
-### Kode Google Apps Script (Untuk Spreadsheet):
+### Skrip Google Apps Script Multi-Fungsi (Transaksi & Scraper Kontak):
 Buka Google Spreadsheet Anda -> klik menu **Ekstensi (Extensions)** -> **Apps Script**, lalu paste kode berikut:
 
 ```javascript
 function doPost(e) {
   try {
-    var sheet = SpreadsheetApp.getActiveSpreadsheet().getActiveSheet();
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
     var data = JSON.parse(e.postData.contents);
     
-    // Format baris: Tanggal, Jam, Produk, Modal, Jual, Keuntungan (Profit), Admin
-    sheet.appendRow([
+    // 1. Database Scrape Kontak Promosi
+    if (data.type === "contacts" && data.contacts) {
+      var sheetContacts = ss.getSheetByName("Kontak Promosi");
+      if (!sheetContacts) {
+        sheetContacts = ss.insertSheet("Kontak Promosi");
+        sheetContacts.appendRow(["No", "Nomor WhatsApp", "Role", "Nama Grup", "ID Grup", "Tanggal Diambil"]);
+      }
+      var rows = [];
+      for (var i = 0; i < data.contacts.length; i++) {
+        var c = data.contacts[i];
+        rows.push([sheetContacts.getLastRow() + i, "'" + c.phone, c.role, c.groupName, c.groupJid, c.date]);
+      }
+      if (rows.length > 0) {
+        sheetContacts.getRange(sheetContacts.getLastRow() + 1, 1, rows.length, rows[0].length).setValues(rows);
+      }
+      return ContentService.createTextOutput(JSON.stringify({ status: "success", count: rows.length }))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
+
+    // 2. Pencatatan Transaksi Reseller
+    var sheetTrx = ss.getSheetByName("Transaksi");
+    if (!sheetTrx) {
+      sheetTrx = ss.getActiveSheet();
+    }
+    sheetTrx.appendRow([
       data.date,
       data.time,
       data.item,
       data.modal,
       data.jual,
       data.profit,
-      data.admin
+      data.admin,
+      data.storeName || ""
     ]);
     
     return ContentService.createTextOutput(JSON.stringify({ status: "success" }))
@@ -73,105 +97,68 @@ function doPost(e) {
 }
 ```
 
-*Klik **Deploy** -> **New Deployment** -> Pilih type **Web App** -> Execute as: **Me** -> Who has access: **Anyone** -> Copy Web App URL dan masukkan ke `sheetUrl` di `settings.json`.*
+*Klik **Deploy** -> **New Deployment** -> Pilih type **Web App** -> Execute as: **Me** -> Who has access: **Anyone** -> Copy URL.*
 
 ---
 
-## 📋 Daftar Perintah Lengkap
+## 📋 Daftar Perintah Lengkap (3 Tier)
 
-### 📊 Rekap & Transaksi Reseller
+### 👑 1. SuperAdmin (Owner Bot Only)
 | Perintah | Fungsi | Contoh |
 |----------|--------|--------|
-| `.catat <modal> <jual> <produk>` | Mencatat orderan, menghitung laba, dan sync ke Spreadsheet | `.catat 8k 10k netflix 1b` |
-| `.rekap` | Menampilkan rekapitulasi laba & orderan hari ini | `.rekap` |
-| `.rekap mingguan` | Menampilkan rekapitulasi 7 hari terakhir | `.rekap mingguan` |
-| `.rekap bulanan` | Menampilkan rekapitulasi bulan ini | `.rekap bulanan` |
-| `.rekap all` | Menampilkan seluruh transaksi yang tercatat | `.rekap all` |
+| `.gencode free <1-365 \| lifetime>` | Buat kode aktivasi Free (dengan watermark) | `.gencode free 7` atau `.gencode free lifetime` |
+| `.gencode prem <1-365 \| lifetime>` | Buat kode aktivasi Premium (tanpa watermark) | `.gencode prem 30` atau `.gencode prem lifetime` |
+| `.listcode` | Melihat daftar semua kode voucher lisensi | `.listcode` |
+| `.maintenance on <pesan>` | Aktifkan mode maintenance & broadcast ke semua grup | `.maintenance on Update server 10 menit` |
+| `.maintenance off` | Matikan maintenance & siarkan bahwa bot kembali online | `.maintenance off` |
+| `.bcall <pesan>` | Broadcast pesan pengumuman owner ke seluruh grup | `.bcall Ada promo bot sewa diskon 50%!` |
+| `.scrapecontacts` | Ambil semua nomor WA member di semua grup ke Spreadsheet | `.scrapecontacts` |
+| `.listgrup` | Melihat seluruh grup yang dimasuki bot & status lisensinya | `.listgrup` |
 
 ---
 
-### 🛍️ Untuk Member
+### 🛡️ 2. Admin Grup (Pemilik Toko Klien)
+*Semua perintah di bawah berlaku khusus untuk grup toko yang bersangkutan.*
+
+| Perintah | Fungsi |
+|----------|--------|
+| `.redeem <kode>` | Mengaktifkan sewa bot di grup menggunakan kode voucher |
+| `.status` / `.settings` | Menampilkan dashboard status sewa, sisa hari, dan switch fitur |
+| `.add namastore <nama>` | Mengubah nama toko grup ini |
+| `.setheader <teks>` | Mengubah judul header pada menu `list` grup ini |
+| `.add command <nama>` | Membuat produk baru di grup ini |
+| `.editlist <kode> <isi>` | Mengisi / mengedit pricelist produk |
+| `.setimg <kode>` | Pasang gambar/QRIS (reply foto atau direct link URL) |
+| `.delimg <kode>` | Hapus gambar dari produk |
+| `.del <kode>` / `.rename <kode> <nama baru>` | Hapus / ganti nama kode produk |
+| `.cmds` | Melihat seluruh produk toko grup ini |
+| `.catat <modal> <jual> <produk>` | Catat orderan & laba (misal: `.catat 8k 10k netflix 1b`) |
+| `.rekap` / `.rekap mingguan` | Rekap omset & laba toko hari ini / 7 hari |
+| `.open` / `.close` | Buka / tutup izin kirim pesan grup secara manual |
+| `.autoopen 06:00` / `.autoclose 22:00` | Set jam buka/tutup grup otomatis |
+| `.schedule` | Cek status jadwal buka/tutup grup |
+| `.welcome on/off` • `.out on/off` | Saklar sambutan member masuk & ucapan keluar |
+| `.autogreet on/off` • `.autoschedule on/off` | Saklar auto sapaan & jadwal |
+| `.proses` & `.done` | Notifikasi status pesanan pelanggan |
+| `.broadcast <pesan>` | Broadcast tag all member di dalam grup sendiri |
+
+---
+
+### 🛍️ 3. Member (Customer Toko)
 | Ketik | Fungsi |
 |-------|--------|
-| `list` | Melihat katalog produk lengkap (termasuk ikon 🖼️ jika ber-gambar) |
-| `<nama produk>` | Melihat detail produk (contoh: `netflix`, `pay zippy`) beserta gambar jika ada |
+| `list` | Melihat katalog produk toko |
+| `<nama produk>` | Melihat detail produk (contoh: `netflix`, `pay zippy`) beserta gambar |
 | `halo` / `hai` / `p` | Sapaan otomatis dari bot |
 
 ---
 
-### 🖼️ Gambar Produk & Payment (QRIS / Poster)
-| Perintah | Fungsi |
-|----------|--------|
-| `.setimg <kode>` (reply foto) | Mengunggah foto ke cloud hosting gratis & memasangnya ke produk |
-| `.setimg <kode> <url>` | Memasang gambar ke produk menggunakan direct link gambar |
-| `.delimg <kode>` | Menghapus gambar dari produk |
-
----
-
-### ⚙️ Setting Status & Switch Toggle (Admin Only)
-| Perintah | Fungsi |
-|----------|--------|
-| `.status` / `.settings` | Menampilkan dashboard status ON/OFF semua fitur & jadwal |
-| `.welcome on / off` | Mengaktifkan / mematikan sambutan member baru masuk |
-| `.out on / off` | Mengaktifkan / mematikan pesan perpisahan saat member keluar |
-| `.autogreet on / off` | Mengaktifkan / mematikan respon sapaan otomatis (halo/hai) |
-| `.autoschedule on / off` | Mengaktifkan / mematikan jadwal buka/tutup grup otomatis |
-| `.dmreply on / off` | Mengaktifkan / mematikan balasan otomatis saat ada yang chat pribadi (DM) |
-| `.ping` | Cek status & latency bot |
-| `.help` | Menampilkan panduan command admin |
-
----
-
-### 🚪 Buka & Tutup Grup (Manual & Terjadwal)
-| Perintah | Fungsi |
-|----------|--------|
-| `.open` / `.buka` [catatan] | Membuka grup secara manual (semua member bisa kirim pesan) |
-| `.close` / `.tutup` [alasan] | Menutup grup secara manual (hanya admin yang bisa kirim pesan) |
-| `.autoopen <HH:MM / off>` | Mengatur jam grup dibuka otomatis (contoh: `.autoopen 06:00`) |
-| `.autoclose <HH:MM / off>` | Mengatur jam grup ditutup otomatis (contoh: `.autoclose 22:00`) |
-| `.schedule` | Cek jam jadwal buka/tutup grup saat ini |
-| `.setopen <pesan>` | Mengubah template notifikasi saat grup dibuka |
-| `.resetopen` / `.opentest` | Reset ke default / uji coba preview pesan buka |
-| `.setclose <pesan>` | Mengubah template notifikasi saat grup ditutup |
-| `.resetclose` / `.closetest` | Reset ke default / uji coba preview pesan tutup |
-
----
-
-### 💬 Custom Template Pesan
-| Perintah | Fungsi |
-|----------|--------|
-| `.setwelcome <pesan>` | Kustomisasi template sambutan member baru |
-| `.resetwelcome` / `.welcometest` | Reset sambutan ke default / uji coba preview |
-| `.setout <pesan>` | Kustomisasi template ucapan member keluar grup |
-| `.resetout` / `.outtest` | Reset pesan keluar ke default / uji coba preview |
-| `.setdm <pesan>` | Kustomisasi pesan auto-reply chat pribadi (DM) |
-| `.resetdm` | Mengembalikan auto-reply DM ke default |
-
-*Placeholder yang didukung:* `{member}`, `{store}`, `{date}`, `{time}`.
-
----
-
-### 📦 Manajemen Katalog Produk
-| Perintah | Fungsi |
-|----------|--------|
-| `.add command <nama>` | Membuat produk baru |
-| `.editlist <kode> <isi>` | Mengisi / mengedit pricelist produk |
-| `.del <kode>` / `.hapus <kode>` | Menghapus produk |
-| `.rename <kode> <nama baru>` | Mengganti nama / kode produk |
-| `.cmds` | Melihat seluruh produk & status kelengkapan isinya |
-| `.setheader <teks>` | Mengubah judul header pada menu `list` |
-| `.add namastore <nama>` | Mengubah nama toko |
-
----
-
-### 📑 Status Pesanan & Broadcast
-| Perintah | Fungsi |
-|----------|--------|
-| `.proses` | Mengirim pesan status pesanan sedang diproses |
-| `.done` | Mengirim pesan status pesanan selesai |
-| `.setproses <pesan>` / `.resetproses` | Kustomisasi / reset pesan proses |
-| `.setdone <pesan>` / `.resetdone` | Kustomisasi / reset pesan done |
-| `.broadcast <pesan>` | Mengirim pesan pengumuman dengan tag all member (owner only) |
+## 🏷️ Aturan Watermark
+* **Paket FREE**: Menampilkan watermark di footer katalog & produk:
+  ```
+  ⚡ Powered by AEZ Store Bot • Sewa bot hubungi 082246703900
+  ```
+* **Paket PREMIUM**: Bersih tanpa watermark promosi bot.
 
 ---
 
@@ -181,16 +168,16 @@ function doPost(e) {
 aez-wabot/
 ├── src/
 │   ├── config.js              ← Loader settings & environment
-│   ├── data.js                ← State data.json, transaksi, & Gist backup
-│   ├── scheduler.js           ← Scheduler background auto open/close
+│   ├── data.js                ← Multi-tenant data, lisensi, aktivasi & Gist sync
+│   ├── scheduler.js           ← Background timer auto open/close & maintenance check
 │   ├── utils/
-│   │   ├── helpers.js         ← Currency parser, spreadsheet sender, cloud upload
-│   │   └── templates.js       ← Template pesan, struk transaksi, & rekap
+│   │   ├── helpers.js         ← Scraper kontak, currency parser, spreadsheet & cloud upload
+│   │   └── templates.js       ← Template pesan, struk lisensi, watermark & rekap
 │   └── handlers/
-│       ├── messageHandler.js  ← Router pesan, command .catat, .rekap, dll.
-│       └── groupHandler.js    ← Event member join & leave
+│       ├── messageHandler.js  ← Router 3 Tier (SuperAdmin, Admin Toko, Member)
+│       └── groupHandler.js    ← Event member join/leave dengan lisensi filter
 ├── bot.js                     ← Main entry point bot
-├── settings.json              ← Konfigurasi bot, owner, & sheetUrl
+├── settings.json              ← Konfigurasi nomor bot, owner, & sheetUrl
 ├── package.json
 └── README.md
 ```

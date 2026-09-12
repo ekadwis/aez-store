@@ -1,5 +1,5 @@
 const { CONFIG } = require("./config");
-const { data, getGroupToggle, getGroupSchedule } = require("./data");
+const { data, getGroupToggle, getGroupSchedule, isGroupActive } = require("./data");
 const { buildOpen, buildClose } = require("./utils/templates");
 
 let lastTriggerMinute = "";
@@ -19,9 +19,16 @@ function startScheduler(sock) {
       if (currentHM === lastTriggerMinute) return;
       lastTriggerMinute = currentHM;
 
+      // Jangan jalankan scheduler jika sedang mode maintenance global
+      if (data.maintenance?.active) return;
+
       const groupJids = Object.keys(data.groups || {});
       for (const groupJid of groupJids) {
         if (!groupJid.endsWith("@g.us")) continue;
+
+        // Cek status lisensi grup
+        const lic = isGroupActive(groupJid);
+        if (!lic.active) continue;
 
         const scheduleOn = getGroupToggle(groupJid, "autoSchedule", true);
         if (!scheduleOn) continue;
@@ -34,7 +41,7 @@ function startScheduler(sock) {
           console.log(`⏰ [Auto-Close] Menutup grup ${groupJid} pada jam ${currentHM}`);
           try {
             await sock.groupSettingUpdate(groupJid, "announcement");
-            await sock.sendMessage(groupJid, { text: buildClose("Jadwal Tutup Otomatis") });
+            await sock.sendMessage(groupJid, { text: buildClose(groupJid, "Jadwal Tutup Otomatis") });
           } catch (err) {
             console.log(`⚠️ Gagal auto-close grup ${groupJid}:`, err.message);
           }
@@ -45,7 +52,7 @@ function startScheduler(sock) {
           console.log(`⏰ [Auto-Open] Membuka grup ${groupJid} pada jam ${currentHM}`);
           try {
             await sock.groupSettingUpdate(groupJid, "not_announcement");
-            await sock.sendMessage(groupJid, { text: buildOpen("Jadwal Buka Otomatis") });
+            await sock.sendMessage(groupJid, { text: buildOpen(groupJid, "Jadwal Buka Otomatis") });
           } catch (err) {
             console.log(`⚠️ Gagal auto-open grup ${groupJid}:`, err.message);
           }

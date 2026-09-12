@@ -1,4 +1,4 @@
-const { ensureGroupData, getGroupToggle } = require("../data");
+const { ensureGroupData, getGroupToggle, isGroupActive } = require("../data");
 const { digits } = require("../utils/helpers");
 const { buildWelcome, buildLeave } = require("../utils/templates");
 
@@ -7,12 +7,16 @@ async function handleGroupParticipantsUpdate(sock, ev) {
     const groupJid = ev.id;
     ensureGroupData(groupJid);
 
+    // Cek apakah grup sudah aktif (jika belum aktif, bot tidak kirim sambutan)
+    const licStatus = isGroupActive(groupJid);
+    if (!licStatus.active) return;
+
     // 1. Member Masuk (Welcome)
     if (ev.action === "add") {
       const isWelcomeOn = getGroupToggle(groupJid, "welcome", true);
       if (isWelcomeOn) {
         for (const memberJid of ev.participants) {
-          const welcomeMsg = buildWelcome(memberJid);
+          const welcomeMsg = buildWelcome(memberJid, groupJid);
           await sock.sendMessage(groupJid, {
             text: welcomeMsg,
             mentions: [memberJid],
@@ -27,7 +31,7 @@ async function handleGroupParticipantsUpdate(sock, ev) {
       const isLeaveOn = getGroupToggle(groupJid, "leave", true);
       if (isLeaveOn) {
         for (const memberJid of ev.participants) {
-          const leaveMsg = buildLeave(memberJid);
+          const leaveMsg = buildLeave(memberJid, groupJid);
           await sock.sendMessage(groupJid, {
             text: leaveMsg,
             mentions: [memberJid],

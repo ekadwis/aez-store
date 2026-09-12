@@ -3,11 +3,17 @@ const {
   data,
   saveData,
   ensureGroupData,
+  isGroupActive,
+  getGroupPlan,
+  generateLicenseCode,
+  redeemLicense,
+  getGroupCommands,
+  getGroupTransactions,
+  addGroupTransaction,
   getGroupToggle,
   setGroupToggle,
   getGroupSchedule,
   setGroupSchedule,
-  addTransaction,
 } = require("../data");
 const {
   digits,
@@ -15,10 +21,11 @@ const {
   getText,
   nowParts,
   canEdit,
-  matchCodePrefix,
+  matchGroupCodePrefix,
   parseCurrency,
   formatRupiah,
   sendToGoogleSheet,
+  scrapeAllGroupContacts,
   downloadImageBuffer,
   uploadImageBuffer,
 } = require("../utils/helpers");
@@ -34,10 +41,15 @@ const {
   buildCatatReceipt,
   buildRekap,
   buildStatus,
+  buildUnactivatedNotice,
+  buildExpiredNotice,
+  buildMaintenanceNotice,
+  buildRedeemSuccess,
+  buildListCode,
   adminHelp,
 } = require("../utils/templates");
 
-// Cache cooldown DM auto-reply (1 menit per sender agar tidak spam loop)
+// Cache cooldown DM auto-reply (1 menit per sender)
 const dmCooldowns = new Map();
 
 async function handleMessage(sock, msg) {
@@ -52,13 +64,14 @@ async function handleMessage(sock, msg) {
   const prefix = CONFIG.prefix || ".";
 
   const reply  = (t, extra = {}) => sock.sendMessage(jid, { text: t, ...extra });
+  const isSuper = isOwner(sender);
 
   // =========================================================================
   // 1. AUTO-REPLY CHAT PRIBADI (DM / PM)
   // =========================================================================
   if (!jid.endsWith("@g.us")) {
-    if (isOwner(sender) && text.startsWith(prefix)) {
-      // Owner tetap bisa jalankan command di DM jika diinginkan
+    if (isSuper && text.startsWith(prefix)) {
+      // SuperAdmin tetap bisa jalankan perintah global di DM
     } else {
       const dmReplyOn = data.toggles?.dmReply ?? true;
       if (dmReplyOn && text) {
@@ -77,26 +90,18 @@ async function handleMessage(sock, msg) {
 
   if (!text) return;
 
-  ensureGroupData(jid);
-
   // =========================================================================
-  // 2. AUTO-REPLY SAPAAN (DI GRUP)
+  // 2. CEK MODE GLOBAL MAINTENANCE
   // =========================================================================
-  const autoGreetOn = getGroupToggle(jid, "autoGreet", CONFIG.autoGreet ?? true);
-  if (autoGreetOn) {
-    const greets = ["halo", "hai", "hi", "hello", "hei", "p", "permisi", "ping"];
-    if (greets.includes(lower)) {
-      const sNum = digits(sender);
-      const storeName = data.storeName || "Avez Store";
-      return reply(
-        `Halo @${sNum}! 👋\nWelcome to *${storeName}* 🩰\nKetik *list* untuk lihat katalog produk kami ya!`,
-        { mentions: [sender] }
-      );
+  if (data.maintenance?.active && !isSuper) {
+    if (text.startsWith(prefix) || lower === "list") {
+      return reply(buildMaintenanceNotice(data.maintenance.reason));
     }
+    return;
   }
 
   // =========================================================================
-  // 3. COMMANDS (ADMIN & OWNER)
+  // 3. COMMANDS (SUPERADMIN, ADMIN TOKO & MEMBER)
   // =========================================================================
   if (text.startsWith(prefix)) {
     const cmd     = lower.slice(prefix.length).split(" ")[0];
@@ -105,7 +110,7 @@ async function handleMessage(sock, msg) {
 
     // .help / .menu
     if (cmd === "help" || cmd === "menu") {
-      return reply(adminHelp(prefix));
+      return reply(adminHelp(prefix, isSuper));
     }
 
     // .ping
@@ -113,11 +118,197 @@ async function handleMessage(sock, msg) {
       const t0 = Date.now();
       await reply("🏓 Pong!");
       const t1 = Date.now();
-      const storeName = data.storeName || "Avez Store";
-      return reply(`🩰 *${storeName} Bot*\n✅ Aktif\n📦 Total produk: ${Object.keys(data.commands || {}).length}\n⏱️ Ping: ${t1 - t0}ms`);
+      ensureGroupData(jid);
+      const storeName = data.groups?.[jid]?.storeName || data.storeName || "Avez Store";
+      const groupCmds = getGroupCommands(jid);
+      return reply(`🩰 *${storeName} Bot*\n✅ Aktif\n📦 Produk grup: ${Object.keys(groupCmds).length}\n⏱️ Ping: ${t1 - t0}ms`);
     }
 
-    // .status / .botstatus / .settings
+    // ─── SUPERADMIN EXCLUSIVE COMMANDS ─────────────────────────────────────
+    if (cmd === "gencode" || cmd === "buatkode") {
+      if (!isSuper) return reply("🚫 Perintah ini khusus untuk *SuperAdmin* (Owner Bot).");
+      const parts = rest.trim().split(/\s+/);
+      const planInput = parts[0] || "FREE";
+      const daysInput = parts[1] || "7";
+
+      const lic = generateLicenseCode(planInput, daysInput);
+      const durasiStr = lic.isLifetime ? "Aktif Selamanya (Lifetime)" : `${lic.days} Hari`;
+      const planBadge = lic.plan === "PREM" ? "💎 PREMIUM (Tanpa Watermark)" : "🎀 FREE TIER (Dengan Watermark)";
+
+      return reply(
+        `╭────────────୨ৎ────────────╮\n` +
+        `𐙚 𝗞𝗢𝗗𝗘 𝗟𝗜𝗦𝗘𝗡𝗦𝗜 𝗗𝗜𝗕𝗨𝗔𝗧 𐙚\n` +
+        `╰────────────୨ৎ────────────╯\n` +
+        `\n` +
+        `🎟️ *Kode Lisensi* : \`${lic.code}\`\n` +
+        `📦 *Paket*        : ${planBadge}\n` +
+        `⏳ *Masa Aktif*   : *${durasiStr}*\n` +
+        `\n` +
+        `👉 *Cara Aktivasi di Grup Klien:*\n` +
+        `Ketik: *.redeem ${lic.code}*\n` +
+        `\n` +
+        `_Simpan & kirimkan kode ini kepada penyewa bot._`
+      );
+    }
+
+    if (cmd === "listcode" || cmd === "listkode") {
+      if (!isSuper) return reply("🚫 Perintah ini khusus untuk *SuperAdmin*.");
+      return reply(buildListCode(data.licenses || {}));
+    }
+
+    if (cmd === "maintenance") {
+      if (!isSuper) return reply("🚫 Perintah ini khusus untuk *SuperAdmin*.");
+      const opt = rest.trim().toLowerCase();
+      if (opt.startsWith("on")) {
+        const reason = rest.slice(2).trim();
+        if (!data.maintenance) data.maintenance = {};
+        data.maintenance.active = true;
+        data.maintenance.reason = reason;
+        saveData();
+
+        // Broadcast ke semua grup yang diikuti bot
+        try {
+          const groupList = await sock.groupFetchAllParticipating();
+          const jids = Object.keys(groupList);
+          const notice = buildMaintenanceNotice(reason);
+          for (const gjid of jids) {
+            sock.sendMessage(gjid, { text: notice }).catch(() => {});
+          }
+          return reply(`✅ Mode Maintenance *DIAKTIFKAN*. Notifikasi disiarkan ke ${jids.length} grup.`);
+        } catch (e) {
+          return reply(`✅ Mode Maintenance *DIAKTIFKAN*. (Gagal broadcast otomatis: ${e.message})`);
+        }
+      }
+
+      if (opt === "off") {
+        if (!data.maintenance) data.maintenance = {};
+        data.maintenance.active = false;
+        data.maintenance.reason = "";
+        saveData();
+
+        try {
+          const groupList = await sock.groupFetchAllParticipating();
+          const jids = Object.keys(groupList);
+          const notice =
+            `╭────────────୨ৎ────────────╮\n` +
+            `𐙚 𝗠𝗔𝗜𝗡𝗧𝗘𝗡𝗔𝗡𝗖𝗘 𝗦𝗘𝗟𝗘𝗦𝗔𝗜 𐙚\n` +
+            `╰────────────୨ৎ────────────╯\n\n` +
+            `✅ *Sistem Kembali Online*\n` +
+            `Pemeliharaan sistem telah selesai. Bot sudah dapat digunakan kembali dengan normal. Selamat berbelanja & berjualan! 🛍️✨\n\n` +
+            `_— SuperAdmin AEZ Store Bot_`;
+
+          for (const gjid of jids) {
+            sock.sendMessage(gjid, { text: notice }).catch(() => {});
+          }
+          return reply(`✅ Mode Maintenance *DINONAKTIFKAN*. Bot kembali online di ${jids.length} grup.`);
+        } catch (e) {
+          return reply(`✅ Mode Maintenance *DINONAKTIFKAN*. Bot kembali online.`);
+        }
+      }
+
+      const cur = data.maintenance?.active ? "AKTIF" : "NONAKTIF";
+      return reply(`Format: *${prefix}maintenance on <alasan>* atau *${prefix}maintenance off*\nStatus saat ini: *${cur}*`);
+    }
+
+    if (cmd === "bcall" || cmd === "broadcastall") {
+      if (!isSuper) return reply("🚫 Perintah ini khusus untuk *SuperAdmin*.");
+      if (!rest.trim()) return reply(`Format: *${prefix}bcall <pesan>*`);
+      try {
+        const groupList = await sock.groupFetchAllParticipating();
+        const jids = Object.keys(groupList);
+        const broadcastText =
+          `📢 *PENGUMUMAN RESMI AEZ STORE BOT*\n\n` +
+          `${rest.trim()}\n\n` +
+          `_— Pesan Siaran Global dari SuperAdmin_`;
+
+        let successCount = 0;
+        for (const gjid of jids) {
+          try {
+            await sock.sendMessage(gjid, { text: broadcastText });
+            successCount++;
+          } catch (e) {}
+        }
+        return reply(`✅ Broadcast global berhasil dikirim ke *${successCount}* dari *${jids.length}* grup.`);
+      } catch (e) {
+        return reply(`❌ Gagal broadcast global: ${e.message}`);
+      }
+    }
+
+    if (cmd === "scrapecontacts" || cmd === "ambilkontak") {
+      if (!isSuper) return reply("🚫 Perintah ini khusus untuk *SuperAdmin*.");
+      await reply("⏳ Sedang memindai seluruh grup dan mengumpulkan kontak member, mohon tunggu...");
+
+      const result = await scrapeAllGroupContacts(sock);
+      if (!result.success) {
+        return reply(`❌ Gagal mengambil kontak: ${result.message}`);
+      }
+
+      const syncStatus = result.sheetSynced
+        ? "✅ Berhasil disinkronkan ke Google Spreadsheet!"
+        : "⚠️ Kontak terkumpul, namun sheetUrl belum aktif/gagal sync.";
+
+      return reply(
+        `╭────────────୨ৎ────────────╮\n` +
+        `𐙚 𝗦𝗖𝗥𝗔𝗣𝗘 𝗞𝗢𝗡𝗧𝗔𝗞 𝗦𝗘𝗟𝗘𝗦𝗔𝗜 𐙚\n` +
+        `╰────────────୨ৎ────────────╯\n` +
+        `\n` +
+        `📊 *Statistik Data:*\n` +
+        `• Total Grup Dipindai  : *${result.totalGroups} Grup*\n` +
+        `• Total Member discan  : *${result.totalParticipantsScanned} Member*\n` +
+        `• *Kontak Unik (No Dup)*: *${result.totalUniqueContacts} Nomor WA*\n` +
+        `\n` +
+        `${syncStatus}\n` +
+        `_Data siap digunakan untuk kebutuhan promosi / marketing!_`
+      );
+    }
+
+    if (cmd === "listgrup" || cmd === "pantaugrup") {
+      if (!isSuper) return reply("🚫 Perintah ini khusus untuk *SuperAdmin*.");
+      try {
+        const groupList = await sock.groupFetchAllParticipating();
+        const jids = Object.keys(groupList);
+        let out = `🏢 *DAFTAR GRUP TERHUBUNG (${jids.length})*\n\n`;
+
+        jids.forEach((gjid, i) => {
+          const g = groupList[gjid];
+          const lic = isGroupActive(gjid);
+          let st = "❌ Belum Aktif";
+          if (lic.active) {
+            st = lic.isLifetime ? `✅ ${lic.plan} (Lifetime)` : `✅ ${lic.plan} (${Math.max(0, Math.ceil((lic.expiredAt - Date.now()) / (86400000)))} hari)`;
+          } else if (lic.status === "EXPIRED") {
+            st = `⚠️ Expired (${lic.plan})`;
+          }
+          out += `${i + 1}. *${g.subject || "Grup"}*\n   ID: \`${gjid}\`\n   Status: ${st}\n   Member: ${g.participants?.length || 0}\n\n`;
+        });
+
+        return reply(out);
+      } catch (e) {
+        return reply(`❌ Gagal mengambil daftar grup: ${e.message}`);
+      }
+    }
+
+    // ─── PERINTAH AKTIVASI GRUP (ADMIN GRUP) ────────────────────────────────
+    if (cmd === "redeem" || cmd === "aktivasi") {
+      if (!jid.endsWith("@g.us")) return reply("Perintah redeem hanya bisa dijalankan di dalam grup WhatsApp.");
+      if (!rest.trim()) {
+        return reply(`Format: *${prefix}redeem <kode_lisensi>*\n\nContoh: *${prefix}redeem AEZ-FREE-7D-8K91*`);
+      }
+
+      let groupName = "Grup";
+      try {
+        const md = await sock.groupMetadata(jid);
+        if (md && md.subject) groupName = md.subject;
+      } catch (e) {}
+
+      const res = redeemLicense(jid, rest.trim(), groupName);
+      if (!res.success) {
+        return reply(`❌ *Aktivasi Gagal!*\n${res.message}`);
+      }
+
+      return reply(buildRedeemSuccess(res));
+    }
+
+    // ─── STATUS DASHBOARD GRUP ──────────────────────────────────────────────
     if (cmd === "status" || cmd === "botstatus" || cmd === "settings") {
       let groupName = "Grup Ini";
       try {
@@ -129,14 +320,33 @@ async function handleMessage(sock, msg) {
       return reply(buildStatus(jid, groupName));
     }
 
-    // Validasi Admin / Owner
+    // =========================================================================
+    // VALIDASI STATUS LISENSI GRUP
+    // =========================================================================
+    if (jid.endsWith("@g.us") && !isSuper) {
+      const groupLic = isGroupActive(jid);
+      if (!groupLic.active) {
+        if (groupLic.status === "UNACTIVATED") {
+          return reply(buildUnactivatedNotice());
+        }
+        if (groupLic.status === "EXPIRED") {
+          return reply(buildExpiredNotice(groupLic.expiredAt));
+        }
+      }
+    }
+
+    // =========================================================================
+    // VALIDASI ADMIN GRUP UNTUK SELURUH PERINTAH TOKO
+    // =========================================================================
     const allowed = await canEdit(sock, jid, sender);
     if (!allowed) {
       return reply(`🚫 Maaf, hanya *admin grup* yang bisa mengubah setelan/data bot.\nKetik *${prefix}help* untuk info.`);
     }
 
-    // ─── PENCATATAN TRANSAKSI & GOOGLE SHEET ────────────────────────────────
-    // .catat <modal> <jual> <nama produk> | .tambah <modal> <jual> <nama produk>
+    ensureGroupData(jid);
+    const g = data.groups[jid];
+
+    // ─── PENCATATAN TRANSAKSI (PER-GRUP) ────────────────────────────────────
     if (cmd === "catat" || cmd === "tambah") {
       const parts = rest.trim().split(/\s+/);
       if (parts.length < 3) {
@@ -144,21 +354,20 @@ async function handleMessage(sock, msg) {
           `Format: *${prefix}catat <modal> <jual> <nama produk>*\n\n` +
           `Contoh:\n` +
           `• *${prefix}catat 8k 10k netflix 1b*\n` +
-          `• *${prefix}catat 15rb 20rb canva pro 1 tahun*\n` +
-          `• *${prefix}catat 8000 10000 capcut pro*`
+          `• *${prefix}catat 15rb 20rb canva pro 1 tahun*`
         );
       }
 
-      const rawModal = parts[0];
-      const rawJual  = parts[1];
-      const itemName = parts.slice(2).join(" ");
+      const rawModal  = parts[0];
+      const rawJual   = parts[1];
+      const itemName  = parts.slice(2).join(" ");
 
       const modalVal  = parseCurrency(rawModal);
       const jualVal   = parseCurrency(rawJual);
       const profitVal = jualVal - modalVal;
 
       if (modalVal <= 0 && jualVal <= 0) {
-        return reply(`⚠️ Nominal harga modal & jual tidak valid. Contoh: *${prefix}catat 8k 10k netflix*`);
+        return reply(`⚠️ Nominal modal & jual tidak valid. Contoh: *${prefix}catat 8k 10k netflix*`);
       }
 
       const { date, time, dateIso } = nowParts();
@@ -174,12 +383,11 @@ async function handleMessage(sock, msg) {
         jual: jualVal,
         profit: profitVal,
         admin: `@${sNum}`,
+        groupJid: jid,
       };
 
-      // 1. Simpan ke database lokal & Gist
-      addTransaction(trxData);
+      addGroupTransaction(jid, trxData);
 
-      // 2. Kirim ke Google Apps Script (Spreadsheet) secara background/asinkron
       const sheetResult = await sendToGoogleSheet({
         date,
         time,
@@ -188,138 +396,157 @@ async function handleMessage(sock, msg) {
         jual: jualVal,
         profit: profitVal,
         admin: `@${sNum}`,
+        storeName: g.storeName || "Toko",
       });
 
       return reply(buildCatatReceipt(trxData, sheetResult.success));
     }
 
-    // ─── REKAP TRANSAKSI ────────────────────────────────────────────────────
-    // .rekap [hari ini | mingguan | bulanan | all]
+    // ─── REKAP TRANSAKSI (PER-GRUP) ─────────────────────────────────────────
     if (cmd === "rekap") {
       const mode = rest.trim().toLowerCase();
       const { date, dateIso } = nowParts();
-      const allTrx = data.transactions || [];
+      const groupTrx = getGroupTransactions(jid);
+      const storeName = g.storeName || "AVEZ STORE";
 
-      // Rekap Mingguan (7 hari terakhir)
       if (mode === "mingguan" || mode === "minggu" || mode === "7hari") {
         const nowTs = Date.now();
         const sevenDaysAgo = nowTs - 7 * 24 * 60 * 60 * 1000;
-        const filtered = allTrx.filter((t) => Number(t.id || 0) >= sevenDaysAgo);
-        return reply(buildRekap(filtered, "7 HARI TERAKHIR"));
+        const filtered = groupTrx.filter((t) => Number(t.id || 0) >= sevenDaysAgo);
+        return reply(buildRekap(filtered, "7 HARI TERAKHIR", storeName));
       }
 
-      // Rekap Bulanan (Bulan ini)
       if (mode === "bulanan" || mode === "bulan") {
-        const currentYearMonth = dateIso.slice(0, 7); // e.g. "2026-09"
-        const filtered = allTrx.filter((t) => (t.dateIso || "").startsWith(currentYearMonth));
-        return reply(buildRekap(filtered, "BULAN INI"));
+        const currentYearMonth = dateIso.slice(0, 7);
+        const filtered = groupTrx.filter((t) => (t.dateIso || "").startsWith(currentYearMonth));
+        return reply(buildRekap(filtered, "BULAN INI", storeName));
       }
 
-      // Rekap Seluruh Transaksi
       if (mode === "all" || mode === "semua") {
-        return reply(buildRekap(allTrx, "SEMUA TRANSAKSI"));
+        return reply(buildRekap(groupTrx, "SEMUA TRANSAKSI", storeName));
       }
 
-      // Default: Rekap Hari Ini
-      const filtered = allTrx.filter((t) => t.date === date || (t.dateIso && t.dateIso === dateIso));
-      return reply(buildRekap(filtered, `HARI INI (${date})`));
+      // Default: Hari ini
+      const filtered = groupTrx.filter((t) => t.date === date || (t.dateIso && t.dateIso === dateIso));
+      return reply(buildRekap(filtered, `HARI INI (${date})`, storeName));
     }
 
-    // Alias command rekap
     if (cmd === "rekapmingguan") {
       const nowTs = Date.now();
       const sevenDaysAgo = nowTs - 7 * 24 * 60 * 60 * 1000;
-      const filtered = (data.transactions || []).filter((t) => Number(t.id || 0) >= sevenDaysAgo);
-      return reply(buildRekap(filtered, "7 HARI TERAKHIR"));
+      const filtered = getGroupTransactions(jid).filter((t) => Number(t.id || 0) >= sevenDaysAgo);
+      return reply(buildRekap(filtered, "7 HARI TERAKHIR", g.storeName));
     }
 
     if (cmd === "rekapbulanan") {
       const { dateIso } = nowParts();
       const currentYearMonth = dateIso.slice(0, 7);
-      const filtered = (data.transactions || []).filter((t) => (t.dateIso || "").startsWith(currentYearMonth));
-      return reply(buildRekap(filtered, "BULAN INI"));
+      const filtered = getGroupTransactions(jid).filter((t) => (t.dateIso || "").startsWith(currentYearMonth));
+      return reply(buildRekap(filtered, "BULAN INI", g.storeName));
     }
 
-    if (cmd === "rekapall" || cmd === "rekapalltransaksi") {
-      return reply(buildRekap(data.transactions || [], "SEMUA TRANSAKSI"));
+    if (cmd === "rekapall") {
+      return reply(buildRekap(getGroupTransactions(jid), "SEMUA TRANSAKSI", g.storeName));
     }
 
-    // ─── TOGGLE ON / OFF ───────────────────────────────────────────────────
-    if (cmd === "welcome") {
-      const opt = rest.trim().toLowerCase();
-      if (opt === "on" || opt === "enable" || opt === "1") {
-        setGroupToggle(jid, "welcome", true);
-        return reply(`✅ Fitur *Welcome Message* diaktifkan! (ON)\nMember baru yang masuk akan disambut bot.`);
-      }
-      if (opt === "off" || opt === "disable" || opt === "0") {
-        setGroupToggle(jid, "welcome", false);
-        return reply(`❌ Fitur *Welcome Message* dinonaktifkan! (OFF)\nBot tidak akan mengirim sambutan saat ada member baru.`);
-      }
-      const st = getGroupToggle(jid, "welcome", true) ? "ON" : "OFF";
-      return reply(`Format: *${prefix}welcome on* atau *${prefix}welcome off*\nStatus saat ini: *${st}*`);
-    }
+    // ─── PRODUK & KATALOG TOKO (PER-GRUP) ───────────────────────────────────
+    if (cmd === "add") {
+      const restLow = rest.toLowerCase();
 
-    if (cmd === "out" || cmd === "leave") {
-      const opt = rest.trim().toLowerCase();
-      if (opt === "on" || opt === "enable" || opt === "1") {
-        setGroupToggle(jid, "leave", true);
-        return reply(`✅ Fitur *Out / Leave Message* diaktifkan! (ON)\nMember yang keluar grup akan diberi ucapan perpisahan.`);
-      }
-      if (opt === "off" || opt === "disable" || opt === "0") {
-        setGroupToggle(jid, "leave", false);
-        return reply(`❌ Fitur *Out / Leave Message* dinonaktifkan! (OFF)\nBot tidak akan mengirim pesan saat ada member keluar.`);
-      }
-      const st = getGroupToggle(jid, "leave", true) ? "ON" : "OFF";
-      return reply(`Format: *${prefix}${cmd} on* atau *${prefix}${cmd} off*\nStatus saat ini: *${st}*`);
-    }
-
-    if (cmd === "autogreet" || cmd === "greet") {
-      const opt = rest.trim().toLowerCase();
-      if (opt === "on" || opt === "enable" || opt === "1") {
-        setGroupToggle(jid, "autoGreet", true);
-        return reply(`✅ Fitur *Auto Sapaan* diaktifkan! (ON)\nBot akan membalas sapaan halo/hai secara otomatis.`);
-      }
-      if (opt === "off" || opt === "disable" || opt === "0") {
-        setGroupToggle(jid, "autoGreet", false);
-        return reply(`❌ Fitur *Auto Sapaan* dinonaktifkan! (OFF)\nBot tidak akan membalas sapaan.`);
-      }
-      const st = getGroupToggle(jid, "autoGreet", true) ? "ON" : "OFF";
-      return reply(`Format: *${prefix}${cmd} on* atau *${prefix}${cmd} off*\nStatus saat ini: *${st}*`);
-    }
-
-    if (cmd === "autoschedule") {
-      const opt = rest.trim().toLowerCase();
-      if (opt === "on" || opt === "enable" || opt === "1") {
-        setGroupToggle(jid, "autoSchedule", true);
-        return reply(`✅ Fitur *Auto Schedule Buka/Tutup* diaktifkan! (ON)\nGrup akan buka/tutup otomatis sesuai jadwal.`);
-      }
-      if (opt === "off" || opt === "disable" || opt === "0") {
-        setGroupToggle(jid, "autoSchedule", false);
-        return reply(`❌ Fitur *Auto Schedule Buka/Tutup* dinonaktifkan! (OFF)`);
-      }
-      const st = getGroupToggle(jid, "autoSchedule", true) ? "ON" : "OFF";
-      return reply(`Format: *${prefix}autoschedule on* atau *${prefix}autoschedule off*\nStatus saat ini: *${st}*`);
-    }
-
-    if (cmd === "dmreply") {
-      const opt = rest.trim().toLowerCase();
-      if (opt === "on" || opt === "enable" || opt === "1") {
-        if (!data.toggles) data.toggles = {};
-        data.toggles.dmReply = true;
+      if (restLow.startsWith("namastore ")) {
+        const name = rest.slice(10).trim();
+        if (!name) return reply(`Format: *${prefix}add namastore <nama store>*`);
+        g.storeName = name;
         saveData();
-        return reply(`✅ Fitur *Auto-Reply DM* diaktifkan! (ON)`);
+        return reply(`✅ Nama store grup ini diubah menjadi: *${name}*`);
       }
-      if (opt === "off" || opt === "disable" || opt === "0") {
-        if (!data.toggles) data.toggles = {};
-        data.toggles.dmReply = false;
+
+      if (restLow.startsWith("command ")) {
+        const name = rest.slice(8).trim();
+        if (!name) return reply(`Format: *${prefix}add command <nama>*`);
+        const key = name.toLowerCase();
+        if (g.commands[key]) return reply(`⚠️ Produk *${name.toUpperCase()}* sudah ada di grup ini.\nIsi pakai *${prefix}editlist ${key} <isinya>*`);
+        g.commands[key] = { name: name.toUpperCase(), content: "" };
         saveData();
-        return reply(`❌ Fitur *Auto-Reply DM* dinonaktifkan! (OFF)`);
+        return reply(`✅ Produk *${name.toUpperCase()}* dibuat (masih kosong).\nIsi sekarang:\n*${prefix}editlist ${key} <isinya>*`);
       }
-      const st = (data.toggles?.dmReply ?? true) ? "ON" : "OFF";
-      return reply(`Format: *${prefix}dmreply on* atau *${prefix}dmreply off*\nStatus saat ini: *${st}*`);
+
+      return reply(`Format:\n*${prefix}add command <nama>* — buat produk baru\n*${prefix}add namastore <nama>* — set nama toko grup ini`);
     }
 
-    // ─── PENGATURAN GAMBAR PRODUK / COMMAND ─────────────────────────────────
+    if (cmd === "editlist") {
+      if (!rest.trim()) return reply(`Format: *${prefix}editlist <kode produk> <isi konten>*`);
+      let key = matchGroupCodePrefix(rest, jid);
+      let content;
+      if (key) {
+        content = rest.slice(key.length).replace(/^[\s]*/, "");
+      } else {
+        const m = rest.match(/^(\S+)[\s]+([\s\S]*)$/);
+        if (!m) return reply(`Format: *${prefix}editlist <kode produk> <isi konten>*`);
+        key     = m[1].toLowerCase();
+        content = m[2];
+      }
+      if (!content || !content.trim()) return reply(`Isi konten kosong. Format: *${prefix}editlist <kode> <isi konten>*`);
+
+      if (!g.commands[key]) {
+        g.commands[key] = { name: key.toUpperCase(), content: content.replace(/\s+$/, "") };
+        saveData();
+        return reply(`✅ Produk *${key.toUpperCase()}* dibuat dan isinya diset.\nCek: ketik *${key}*`);
+      }
+      g.commands[key].content = content.replace(/\s+$/, "");
+      saveData();
+      return reply(`✅ Isi produk *${g.commands[key].name}* diperbarui.\nCek: ketik *${key}*`);
+    }
+
+    if (cmd === "setheader") {
+      if (!rest.trim()) return reply(`Format: *${prefix}setheader <teks header>*`);
+      g.headerText = rest.trim();
+      saveData();
+      return reply(`✅ Header katalog grup ini diubah menjadi:\n𐙚 ${g.headerText} 𐙚`);
+    }
+
+    if (cmd === "del" || cmd === "hapus") {
+      const key = matchGroupCodePrefix(rest, jid) || rest.trim().toLowerCase();
+      if (g.commands[key]) {
+        const nm = g.commands[key].name;
+        delete g.commands[key];
+        saveData();
+        return reply(`🗑️ Produk *${nm}* dihapus dari grup ini.`);
+      }
+      return reply(`Produk *${rest.trim()}* tidak ditemukan. Lihat *${prefix}cmds*`);
+    }
+
+    if (cmd === "rename") {
+      const key = matchGroupCodePrefix(rest, jid);
+      if (!key) return reply(`Format: *${prefix}rename <kode> <nama baru>*`);
+      const newName = rest.slice(key.length).trim();
+      if (!newName) return reply(`Nama baru kosong.`);
+      const newKey  = newName.toLowerCase();
+      if (g.commands[newKey] && newKey !== key) {
+        return reply(`⚠️ Kode *${newKey}* sudah dipakai produk lain.`);
+      }
+      const obj = g.commands[key];
+      delete g.commands[key];
+      g.commands[newKey] = { name: newName.toUpperCase(), content: obj.content, ...(obj.imageUrl ? { imageUrl: obj.imageUrl } : {}) };
+      saveData();
+      return reply(`✅ *${key}* diganti jadi *${newName.toUpperCase()}*.\nKode baru: *${newKey}*`);
+    }
+
+    if (cmd === "cmds" || cmdFull === "list admin") {
+      const keys = Object.keys(g.commands || {}).sort();
+      const storeName = g.storeName || "Toko Ini";
+      if (!keys.length) return reply(`Belum ada produk. Tambah dengan *${prefix}add command <nama>*`);
+      let out = `📦 *KATALOG PRODUK — ${storeName}*\n\n`;
+      keys.forEach((k) => {
+        const c = g.commands[k];
+        const hasImg = c.imageUrl ? " 🖼️" : "";
+        out += `• ${c.name}${hasImg}  ${c.content ? "✅" : "⚠️ kosong"}\n   kode: \`${k}\`\n`;
+      });
+      out += `\nTotal: ${keys.length} produk`;
+      return reply(out);
+    }
+
+    // ─── GAMBAR PRODUK / PAYMENT (PER-GRUP) ─────────────────────────────────
     if (cmd === "setimg" || cmd === "addimg") {
       const parts = rest.trim().split(/\s+/);
       const keyOrUrl = parts[0]?.toLowerCase();
@@ -327,17 +554,13 @@ async function handleMessage(sock, msg) {
 
       if (!keyOrUrl) {
         return reply(
-          `Format Penggunaan *${prefix}setimg*:\n\n` +
-          `1️⃣ *Pakai Link Langsung:*\n` +
-          `${prefix}setimg <kode> <url gambar>\n` +
-          `Contoh: ${prefix}setimg pay zippy https://i.postimg.cc/xxx.jpg\n\n` +
-          `2️⃣ *Reply / Kirim Foto:*\n` +
-          `Kirim/reply foto dengan caption *${prefix}setimg <kode>*\n` +
-          `Bot akan otomatis upload ke cloud dan simpan linknya.`
+          `Format *${prefix}setimg*:\n\n` +
+          `• Reply/kirim foto dengan caption: *${prefix}setimg <kode>*\n` +
+          `• Atau direct link: *${prefix}setimg <kode> <url_gambar>*`
         );
       }
 
-      let targetKey = matchCodePrefix(rest);
+      let targetKey = matchGroupCodePrefix(rest, jid);
       let directUrl = "";
 
       if (maybeUrl && (maybeUrl.startsWith("http://") || maybeUrl.startsWith("https://"))) {
@@ -350,146 +573,66 @@ async function handleMessage(sock, msg) {
         targetKey = rest.trim().toLowerCase();
       }
 
-      if (!data.commands[targetKey]) {
-        data.commands[targetKey] = {
-          name: targetKey.toUpperCase(),
-          content: "",
-        };
+      if (!g.commands[targetKey]) {
+        g.commands[targetKey] = { name: targetKey.toUpperCase(), content: "" };
       }
 
       if (directUrl) {
-        data.commands[targetKey].imageUrl = directUrl;
+        g.commands[targetKey].imageUrl = directUrl;
         saveData();
-        return reply(`✅ Gambar untuk *${data.commands[targetKey].name}* berhasil diset via link!\n\n🔗 URL: ${directUrl}\nKetik *${targetKey}* untuk cek hasilnya.`);
+        return reply(`✅ Gambar untuk *${g.commands[targetKey].name}* berhasil diset via link!\n\n🔗 URL: ${directUrl}\nKetik *${targetKey}* untuk cek hasilnya.`);
       }
 
       const imgBuffer = await downloadImageBuffer(msg);
       if (!imgBuffer) {
-        return reply(
-          `⚠️ Gambar tidak ditemukan!\n\n` +
-          `Silakan:\n` +
-          `• *Reply foto* yang ada di chat dengan *${prefix}setimg ${targetKey}*, ATAU\n` +
-          `• Kirim direct link: *${prefix}setimg ${targetKey} https://link-gambar.com/foto.jpg*`
-        );
+        return reply(`⚠️ Silakan reply foto dengan caption *${prefix}setimg ${targetKey}* atau kirim link gambar.`);
       }
 
       await reply("⏳ Sedang mengupload gambar ke cloud hosting, mohon tunggu sebentar...");
       try {
         const uploadedUrl = await uploadImageBuffer(imgBuffer, `${targetKey}.jpg`);
-        data.commands[targetKey].imageUrl = uploadedUrl;
+        g.commands[targetKey].imageUrl = uploadedUrl;
         saveData();
         return reply(
-          `✅ Gambar untuk *${data.commands[targetKey].name}* berhasil diupload & disimpan!\n\n` +
+          `✅ Gambar untuk *${g.commands[targetKey].name}* berhasil diupload & disimpan!\n\n` +
           `🔗 Cloud URL: ${uploadedUrl}\n` +
           `Ketik *${targetKey}* untuk melihat produk beserta gambarnya.`
         );
       } catch (err) {
-        return reply(`❌ Gagal upload gambar:\n_${err.message}_\n\n👉 *Tips:* Anda bisa upload mandiri ke https://postimages.org lalu ketik:\n*${prefix}setimg ${targetKey} <link_gambar>*`);
+        return reply(`❌ Gagal upload gambar:\n_${err.message}_\n\n👉 *Tips:* Upload ke https://postimages.org lalu gunakan *${prefix}setimg ${targetKey} <link>*`);
       }
     }
 
     if (cmd === "delimg" || cmd === "hapusimg") {
-      const key = matchCodePrefix(rest) || rest.trim().toLowerCase();
-      if (data.commands[key]) {
-        if (!data.commands[key].imageUrl) {
-          return reply(`Produk *${data.commands[key].name}* memang tidak memiliki gambar.`);
-        }
-        delete data.commands[key].imageUrl;
+      const key = matchGroupCodePrefix(rest, jid) || rest.trim().toLowerCase();
+      if (g.commands[key]) {
+        if (!g.commands[key].imageUrl) return reply(`Produk *${g.commands[key].name}* memang tidak memiliki gambar.`);
+        delete g.commands[key].imageUrl;
         saveData();
-        return reply(`🗑️ Gambar pada produk *${data.commands[key].name}* berhasil dihapus.`);
+        return reply(`🗑️ Gambar pada produk *${g.commands[key].name}* berhasil dihapus.`);
       }
-      return reply(`Produk *${rest.trim()}* tidak ditemukan. Cek daftar di *${prefix}cmds*`);
+      return reply(`Produk *${rest.trim()}* tidak ditemukan.`);
     }
 
-    // ─── OUT / LEAVE MESSAGE SETTINGS ───────────────────────────────────────
-    if (cmd === "setout" || cmd === "setleave") {
-      if (!rest.trim()) {
-        return reply(`Format: *${prefix}${cmd} <isi pesan>*\nPlaceholder: *{member}*, *{store}*, *{date}*, *{time}*`);
-      }
-      data.leaveText = rest.trimEnd();
-      saveData();
-      return reply(`✅ Out/Leave message berhasil diubah!\n\nPreview:\n\n${buildLeave(sender)}`, { mentions: [sender] });
-    }
-
-    if (cmd === "resetout" || cmd === "resetleave") {
-      data.leaveText = "";
-      saveData();
-      return reply(`✅ Out/Leave message dikembalikan ke default.\n\nPreview:\n\n${buildLeave(sender)}`, { mentions: [sender] });
-    }
-
-    if (cmd === "outtest" || cmd === "leavetest") {
-      return reply(buildLeave(sender), { mentions: [sender] });
-    }
-
-    // ─── DM AUTO-REPLY SETTINGS ─────────────────────────────────────────────
-    if (cmd === "setdm") {
-      if (!rest.trim()) return reply(`Format: *${prefix}setdm <isi pesan>*`);
-      data.dmReplyText = rest.trim();
-      saveData();
-      return reply(`✅ Pesan auto-reply DM berhasil diubah!\n\nPreview:\n"${data.dmReplyText}"`);
-    }
-
-    if (cmd === "resetdm") {
-      data.dmReplyText = "";
-      saveData();
-      const defaultDmMsg = "Saya hanya bot, jika ingin melakukan order silahkan chat ke grup / dm owner 082246703900";
-      return reply(`✅ Pesan auto-reply DM dikembalikan ke default:\n"${defaultDmMsg}"`);
-    }
-
-    // ─── BUKA & TUTUP GRUP (MANUAL) ─────────────────────────────────────────
+    // ─── OPERASIONAL BUKA/TUTUP & SCHEDULE (PER-GRUP) ───────────────────────
     if (cmd === "close" || cmd === "tutup") {
       try {
         await sock.groupSettingUpdate(jid, "announcement");
-        return reply(buildClose(rest));
+        return reply(buildClose(jid, rest));
       } catch (e) {
-        return reply(`❌ Gagal menutup grup:\n_${e.message}_\n\n👉 *Pastikan bot sudah dijadikan admin di grup ini!*`);
+        return reply(`❌ Gagal menutup grup: Pastikan bot sudah dijadikan admin grup ini!`);
       }
     }
 
     if (cmd === "open" || cmd === "buka") {
       try {
         await sock.groupSettingUpdate(jid, "not_announcement");
-        return reply(buildOpen(rest));
+        return reply(buildOpen(jid, rest));
       } catch (e) {
-        return reply(`❌ Gagal membuka grup:\n_${e.message}_\n\n👉 *Pastikan bot sudah dijadikan admin di grup ini!*`);
+        return reply(`❌ Gagal membuka grup: Pastikan bot sudah dijadikan admin grup ini!`);
       }
     }
 
-    if (cmd === "setclose") {
-      if (!rest.trim()) return reply(`Format: *${prefix}setclose <isi pesan>*`);
-      data.closeText = rest.trimEnd();
-      saveData();
-      return reply(`✅ Pesan grup ditutup berhasil diubah!\n\nPreview:\n\n${buildClose()}`);
-    }
-
-    if (cmd === "resetclose") {
-      data.closeText = "";
-      saveData();
-      return reply(`✅ Pesan grup ditutup dikembalikan ke default.\n\nPreview:\n\n${buildClose()}`);
-    }
-
-    if (cmd === "closetest") {
-      return reply(buildClose("Testing Preview Pesan Tutup"));
-    }
-
-    if (cmd === "setopen") {
-      if (!rest.trim()) return reply(`Format: *${prefix}setopen <isi pesan>*`);
-      data.openText = rest.trimEnd();
-      saveData();
-      return reply(`✅ Pesan grup dibuka berhasil diubah!\n\nPreview:\n\n${buildOpen()}`);
-    }
-
-    if (cmd === "resetopen") {
-      data.openText = "";
-      saveData();
-      return reply(`✅ Pesan grup dibuka dikembalikan ke default.\n\nPreview:\n\n${buildOpen()}`);
-    }
-
-    if (cmd === "opentest") {
-      return reply(buildOpen("Testing Preview Pesan Buka"));
-    }
-
-    // ─── PENGATURAN JADWAL (AUTO-SCHEDULE) ───────────────────────────────────
     if (cmd === "autoclose") {
       const val = rest.trim();
       if (!val) {
@@ -498,13 +641,13 @@ async function handleMessage(sock, msg) {
       }
       if (val.toLowerCase() === "off") {
         setGroupSchedule(jid, "close", "off");
-        return reply(`✅ Auto-close otomatis dimatikan.`);
+        return reply(`✅ Auto-close grup ini dimatikan.`);
       }
       if (!/^([01]\d|2[0-3]):([0-5]\d)$/.test(val)) {
         return reply(`⚠️ Format jam salah! Gunakan format 24 jam *HH:MM* (contoh: 22:00).`);
       }
       setGroupSchedule(jid, "close", val);
-      return reply(`✅ Jadwal *Auto-Close* diset ke jam *${val}* WIB.`);
+      return reply(`✅ Jadwal *Auto-Close* grup ini diset ke jam *${val}* WIB.`);
     }
 
     if (cmd === "autoopen") {
@@ -515,13 +658,13 @@ async function handleMessage(sock, msg) {
       }
       if (val.toLowerCase() === "off") {
         setGroupSchedule(jid, "open", "off");
-        return reply(`✅ Auto-open otomatis dimatikan.`);
+        return reply(`✅ Auto-open grup ini dimatikan.`);
       }
       if (!/^([01]\d|2[0-3]):([0-5]\d)$/.test(val)) {
         return reply(`⚠️ Format jam salah! Gunakan format 24 jam *HH:MM* (contoh: 06:00).`);
       }
       setGroupSchedule(jid, "open", val);
-      return reply(`✅ Jadwal *Auto-Open* diset ke jam *${val}* WIB.`);
+      return reply(`✅ Jadwal *Auto-Open* grup ini diset ke jam *${val}* WIB.`);
     }
 
     if (cmd === "schedule" || cmd === "cekschedule") {
@@ -530,173 +673,100 @@ async function handleMessage(sock, msg) {
       return reply(
         `╭────────────୨ৎ────────────╮\n` +
         `𐙚 𝗝𝗔𝗗𝗪𝗔𝗟 𝗕𝗨𝗞𝗔 & 𝗧𝗨𝗧𝗨𝗣 𐙚\n` +
-        `╰────────────୨ৎ────────────╯\n` +
-        `\n` +
-        `Status Auto-Schedule: *${isSchedOn ? "✅ AKTIF" : "❌ NONAKTIF"}*\n` +
-        `🔓 *Auto-Open*  : ${sched.open || "Nonaktif"}\n` +
-        `🔒 *Auto-Close* : ${sched.close || "Nonaktif"}\n\n` +
-        `Ubah jadwal:\n` +
-        `• *${prefix}autoopen 06:00*\n` +
-        `• *${prefix}autoclose 22:00*\n` +
-        `• *${prefix}autoschedule on/off*`
+        `╰────────────୨ৎ────────────╯\n\n` +
+        `Status Auto-Schedule : *${isSchedOn ? "✅ AKTIF" : "❌ NONAKTIF"}*\n` +
+        `🔓 *Auto-Open*       : ${sched.open || "Nonaktif"}\n` +
+        `🔒 *Auto-Close*      : ${sched.close || "Nonaktif"}\n\n` +
+        `Ubah jadwal: *${prefix}autoopen 06:00* | *${prefix}autoclose 22:00*`
       );
     }
 
-    // ─── PRODUK & HEADER CRUD ───────────────────────────────────────────────
-    if (cmd === "setheader") {
-      if (!rest.trim()) return reply(`Format: *${prefix}setheader <teks header>*`);
-      data.headerText = rest.trim();
-      saveData();
-      return reply(`✅ Header berhasil diubah menjadi:\n𐙚 ${data.headerText} 𐙚`);
-    }
-
-    if (cmd === "editlist") {
-      if (!rest.trim()) return reply(`Format: *${prefix}editlist <kode produk> <isi konten>*`);
-      let key = matchCodePrefix(rest);
-      let content;
-      if (key) {
-        content = rest.slice(key.length).replace(/^[\s]*/, "");
-      } else {
-        const m = rest.match(/^(\S+)[\s]+([\s\S]*)$/);
-        if (!m) return reply(`Format: *${prefix}editlist <kode produk> <isi konten>*`);
-        key     = m[1].toLowerCase();
-        content = m[2];
+    // ─── TOGGLE FITUR (PER-GRUP) ────────────────────────────────────────────
+    if (cmd === "welcome") {
+      const opt = rest.trim().toLowerCase();
+      if (opt === "on" || opt === "enable" || opt === "1") {
+        setGroupToggle(jid, "welcome", true);
+        return reply(`✅ Fitur *Welcome Message* grup ini diaktifkan! (ON)`);
       }
-      if (!content || !content.trim()) return reply(`Isi konten kosong. Format: *${prefix}editlist <kode> <isi konten>*`);
-      if (!data.commands[key]) {
-        data.commands[key] = { name: key.toUpperCase(), content: content.replace(/\s+$/, "") };
-        saveData();
-        return reply(`✅ Produk *${key.toUpperCase()}* dibuat dan isinya diset.\nCek: ketik *${key}*`);
+      if (opt === "off" || opt === "disable" || opt === "0") {
+        setGroupToggle(jid, "welcome", false);
+        return reply(`❌ Fitur *Welcome Message* grup ini dinonaktifkan! (OFF)`);
       }
-      data.commands[key].content = content.replace(/\s+$/, "");
-      saveData();
-      return reply(`✅ Isi produk *${data.commands[key].name}* diperbarui.\nCek: ketik *${key}*`);
+      const st = getGroupToggle(jid, "welcome", true) ? "ON" : "OFF";
+      return reply(`Format: *${prefix}welcome on* atau *${prefix}welcome off*\nStatus saat ini: *${st}*`);
     }
 
-    if (cmd === "add") {
-      const restLow = rest.toLowerCase();
-      if (restLow.startsWith("namastore ")) {
-        const name = rest.slice(10).trim();
-        if (!name) return reply(`Format: *${prefix}add namastore <nama store>*`);
-        data.storeName = name;
-        saveData();
-        return reply(`✅ Nama store diubah menjadi: *${name}*`);
+    if (cmd === "out" || cmd === "leave") {
+      const opt = rest.trim().toLowerCase();
+      if (opt === "on" || opt === "enable" || opt === "1") {
+        setGroupToggle(jid, "leave", true);
+        return reply(`✅ Fitur *Out / Leave Message* grup ini diaktifkan! (ON)`);
       }
-
-      if (restLow.startsWith("command ")) {
-        const name = rest.slice(8).trim();
-        if (!name) return reply(`Format: *${prefix}add command <nama>*`);
-        const key = name.toLowerCase();
-        if (data.commands[key]) return reply(`⚠️ Produk *${name.toUpperCase()}* sudah ada.\nIsi pakai *${prefix}editlist ${key} <isinya>*`);
-        data.commands[key] = { name: name.toUpperCase(), content: "" };
-        saveData();
-        return reply(`✅ Produk *${name.toUpperCase()}* dibuat (masih kosong).\nIsi sekarang:\n*${prefix}editlist ${key} <isinya>*`);
+      if (opt === "off" || opt === "disable" || opt === "0") {
+        setGroupToggle(jid, "leave", false);
+        return reply(`❌ Fitur *Out / Leave Message* grup ini dinonaktifkan! (OFF)`);
       }
-
-      return reply(`Format:\n*${prefix}add command <nama>* — buat produk baru\n*${prefix}add namastore <nama>* — set nama store`);
+      const st = getGroupToggle(jid, "leave", true) ? "ON" : "OFF";
+      return reply(`Format: *${prefix}${cmd} on* atau *${prefix}${cmd} off*\nStatus saat ini: *${st}*`);
     }
 
-    if (cmd === "del" || cmd === "hapus") {
-      const key = matchCodePrefix(rest) || rest.trim().toLowerCase();
-      if (data.commands[key]) {
-        const nm = data.commands[key].name;
-        delete data.commands[key];
-        saveData();
-        return reply(`🗑️ Produk *${nm}* dihapus.`);
+    if (cmd === "autogreet" || cmd === "greet") {
+      const opt = rest.trim().toLowerCase();
+      if (opt === "on" || opt === "enable" || opt === "1") {
+        setGroupToggle(jid, "autoGreet", true);
+        return reply(`✅ Fitur *Auto Sapaan* grup ini diaktifkan! (ON)`);
       }
-      return reply(`Produk *${rest.trim()}* tidak ditemukan. Lihat *${prefix}cmds*`);
-    }
-
-    if (cmd === "rename") {
-      const key = matchCodePrefix(rest);
-      if (!key) return reply(`Format: *${prefix}rename <kode> <nama baru>*`);
-      const newName = rest.slice(key.length).trim();
-      if (!newName) return reply(`Nama baru kosong.`);
-      const newKey  = newName.toLowerCase();
-      if (data.commands[newKey] && newKey !== key) {
-        return reply(`⚠️ Kode *${newKey}* sudah dipakai produk lain.`);
+      if (opt === "off" || opt === "disable" || opt === "0") {
+        setGroupToggle(jid, "autoGreet", false);
+        return reply(`❌ Fitur *Auto Sapaan* grup ini dinonaktifkan! (OFF)`);
       }
-      const obj = data.commands[key];
-      delete data.commands[key];
-      data.commands[newKey] = { name: newName.toUpperCase(), content: obj.content, ...(obj.imageUrl ? { imageUrl: obj.imageUrl } : {}) };
-      saveData();
-      return reply(`✅ *${key}* diganti jadi *${newName.toUpperCase()}*.\nKode baru: *${newKey}*`);
+      const st = getGroupToggle(jid, "autoGreet", true) ? "ON" : "OFF";
+      return reply(`Format: *${prefix}${cmd} on* atau *${prefix}${cmd} off*\nStatus saat ini: *${st}*`);
     }
 
-    if (cmd === "cmds" || cmdFull === "list admin") {
-      const keys = Object.keys(data.commands || {}).sort();
-      const storeName = data.storeName || "Avez Store";
-      if (!keys.length) return reply(`Belum ada produk. Tambah dengan *${prefix}add command <nama>*`);
-      let out = `📦 *SEMUA PRODUK — ${storeName}*\n\n`;
-      keys.forEach((k) => {
-        const c = data.commands[k];
-        const hasImg = c.imageUrl ? " 🖼️" : "";
-        out += `• ${c.name}${hasImg}  ${c.content ? "✅" : "⚠️ kosong"}\n   kode: \`${k}\`\n`;
-      });
-      out += `\nTotal: ${keys.length} produk`;
-      return reply(out);
+    if (cmd === "autoschedule") {
+      const opt = rest.trim().toLowerCase();
+      if (opt === "on" || opt === "enable" || opt === "1") {
+        setGroupToggle(jid, "autoSchedule", true);
+        return reply(`✅ Fitur *Auto Schedule Buka/Tutup* grup ini diaktifkan! (ON)`);
+      }
+      if (opt === "off" || opt === "disable" || opt === "0") {
+        setGroupToggle(jid, "autoSchedule", false);
+        return reply(`❌ Fitur *Auto Schedule Buka/Tutup* grup ini dinonaktifkan! (OFF)`);
+      }
+      const st = getGroupToggle(jid, "autoSchedule", true) ? "ON" : "OFF";
+      return reply(`Format: *${prefix}autoschedule on* atau *${prefix}autoschedule off*\nStatus saat ini: *${st}*`);
     }
 
-    // ─── WELCOME SETTINGS ───────────────────────────────────────────────────
-    if (cmd === "setwelcome") {
-      if (!rest.trim()) return reply(`Format: *${prefix}setwelcome <isi pesan>*\nPlaceholder: *{member}*`);
-      data.welcomeText = rest.trimEnd();
-      saveData();
-      return reply(`✅ Welcome message berhasil diubah!\n\nPreview:\n\n${buildWelcome(sender)}`, { mentions: [sender] });
-    }
-
-    if (cmd === "resetwelcome") {
-      data.welcomeText = "";
-      saveData();
-      return reply(`✅ Welcome message dikembalikan ke default.\n\nPreview:\n\n${buildWelcome(sender)}`, { mentions: [sender] });
-    }
-
-    if (cmd === "welcometest") {
-      return reply(buildWelcome(sender), { mentions: [sender] });
-    }
-
-    // ─── STATUS PESANAN ─────────────────────────────────────────────────────
-    if (cmd === "proses") return reply(buildProses());
-    if (cmd === "done") return reply(buildDone());
+    // ─── STATUS PESANAN (.PROSES & .DONE) ───────────────────────────────────
+    if (cmd === "proses") return reply(buildProses(jid));
+    if (cmd === "done") return reply(buildDone(jid));
 
     if (cmd === "setproses") {
       if (!rest.trim()) return reply(`Format: *${prefix}setproses <isi pesan>*`);
-      data.prosesText = rest.trimEnd();
+      g.prosesText = rest.trimEnd();
       saveData();
-      return reply(`✅ Pesan proses berhasil diubah!\n\nPreview:\n\n${buildProses()}`);
+      return reply(`✅ Pesan proses grup ini berhasil diubah!\n\nPreview:\n\n${buildProses(jid)}`);
     }
 
     if (cmd === "setdone") {
       if (!rest.trim()) return reply(`Format: *${prefix}setdone <isi pesan>*`);
-      data.doneText = rest.trimEnd();
+      g.doneText = rest.trimEnd();
       saveData();
-      return reply(`✅ Pesan done berhasil diubah!\n\nPreview:\n\n${buildDone()}`);
+      return reply(`✅ Pesan done grup ini berhasil diubah!\n\nPreview:\n\n${buildDone(jid)}`);
     }
 
-    if (cmd === "resetproses") {
-      data.prosesText = "";
-      saveData();
-      return reply(`✅ Pesan proses dikembalikan ke default.`);
-    }
-
-    if (cmd === "resetdone") {
-      data.doneText = "";
-      saveData();
-      return reply(`✅ Pesan done dikembalikan ke default.`);
-    }
-
-    // ─── BROADCAST ──────────────────────────────────────────────────────────
+    // ─── BROADCAST DI DALAM GRUP SENDIRI (ADMIN GRUP) ───────────────────────
     if (cmd === "broadcast" || cmd === "bc") {
-      if (!isOwner(sender)) return reply("🚫 Fitur broadcast hanya untuk owner.");
-      if (!jid.endsWith("@g.us")) return reply("Broadcast hanya bisa dari dalam grup.");
+      if (!jid.endsWith("@g.us")) return reply("Broadcast hanya bisa dijalankan di dalam grup.");
       if (!rest.trim()) return reply(`Format: *${prefix}broadcast <pesan>*`);
       try {
         const md      = await sock.groupMetadata(jid);
         const members = md.participants.map((p) => p.id);
-        const storeName = data.storeName || "Avez Store";
-        const pesan   = `📢 *Broadcast ${storeName}*\n\n${rest}\n\n_— Admin ${storeName}_`;
+        const storeName = g.storeName || "Avez Store";
+        const pesan   = `📢 *Broadcast ${storeName}*\n\n${rest.trim()}\n\n_— Admin ${storeName}_`;
         await sock.sendMessage(jid, { text: pesan, mentions: members });
-        return reply(`✅ Broadcast terkirim ke ${members.length} member.`);
+        return reply(`✅ Broadcast terkirim ke ${members.length} member grup.`);
       } catch (e) {
         return reply("❌ Gagal broadcast: " + e.message);
       }
@@ -706,22 +776,42 @@ async function handleMessage(sock, msg) {
   }
 
   // =========================================================================
-  // 4. "LIST" : KATALOG PRODUK
+  // 4. "LIST" : KATALOG PRODUK (MEMBER & ADMIN)
   // =========================================================================
   if (lower === "list") {
+    if (jid.endsWith("@g.us") && !isSuper) {
+      const groupLic = isGroupActive(jid);
+      if (!groupLic.active) {
+        if (groupLic.status === "UNACTIVATED") return reply(buildUnactivatedNotice());
+        if (groupLic.status === "EXPIRED") return reply(buildExpiredNotice(groupLic.expiredAt));
+      }
+    }
+
     const { date, time } = nowParts();
-    const listText = buildList(date, time, sender);
+    const listText = buildList(date, time, sender, jid);
     return reply(listText, { mentions: [sender] });
   }
 
   // =========================================================================
-  // 5. NAMA PRODUK / PAYMENT (MISAL: NETFLIX, PAY ZIPPY)
+  // 5. NAMA PRODUK / PAYMENT (MISAL: NETFLIX, PAY)
   // =========================================================================
-  const key = matchCodePrefix(text);
+  const key = matchGroupCodePrefix(text, jid);
   if (key && lower === key) {
-    const c = data.commands[key];
+    if (jid.endsWith("@g.us") && !isSuper) {
+      const groupLic = isGroupActive(jid);
+      if (!groupLic.active) {
+        if (groupLic.status === "UNACTIVATED") return reply(buildUnactivatedNotice());
+        if (groupLic.status === "EXPIRED") return reply(buildExpiredNotice(groupLic.expiredAt));
+      }
+    }
+
+    ensureGroupData(jid);
+    const groupCmds = getGroupCommands(jid);
+    const c = groupCmds[key];
+    if (!c) return;
+
     const productText = c.content && c.content.trim()
-      ? buildProduct(c.name, c.content)
+      ? buildProduct(c.name, c.content, jid)
       : `📦 *${c.name}* belum ada isinya. Coming soon ya! 🩰`;
 
     if (c.imageUrl && c.imageUrl.trim()) {

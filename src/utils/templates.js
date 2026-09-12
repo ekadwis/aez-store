@@ -1,5 +1,14 @@
-const { data, getGroupToggle, getGroupSchedule } = require("../data");
+const {
+  data,
+  ensureGroupData,
+  isGroupActive,
+  getGroupPlan,
+  getGroupToggle,
+  getGroupSchedule,
+} = require("../data");
 const { digits, nowParts, formatRupiah } = require("./helpers");
+
+const BOT_WATERMARK = `\n\n⚡ _Powered by AEZ Store Bot • Sewa bot hubungi 082246703900_`;
 
 // ─── Welcome Message ──────────────────────────────────────────────────────────
 const DEFAULT_WELCOME =
@@ -24,11 +33,16 @@ const DEFAULT_WELCOME =
   `₊˚⊹♡ Semoga betah dan happy shopping di sini! ♡⊹˚₊\n` +
   `˚˖𓍢ִ໋🦢 𝗺𝘂𝗿𝗮𝗵 • 𝗮𝗺𝗮𝗻 • 𝗽𝗿𝗼𝘀𝗲𝘀 𝗻𝘆𝗮𝗺𝗮𝗻`;
 
-function buildWelcome(memberJid) {
+function buildWelcome(memberJid, groupJid) {
   const sNum = digits(memberJid);
-  const storeName = data.storeName || "Avez Store";
+  ensureGroupData(groupJid);
+  const g = data.groups?.[groupJid] || {};
+  const storeName = g.storeName || data.storeName || "Avez Store";
   const { date, time } = nowParts();
-  const template = (data.welcomeText && data.welcomeText.trim()) ? data.welcomeText : DEFAULT_WELCOME;
+  const template = (g.welcomeText && g.welcomeText.trim())
+    ? g.welcomeText
+    : ((data.welcomeText && data.welcomeText.trim()) ? data.welcomeText : DEFAULT_WELCOME);
+
   return template
     .replace(/\{member\}/g, `@${sNum}`)
     .replace(/\{store\}/g, storeName)
@@ -50,11 +64,16 @@ const DEFAULT_LEAVE =
   `\n` +
   `_— Admin {store}_`;
 
-function buildLeave(memberJid) {
+function buildLeave(memberJid, groupJid) {
   const sNum = digits(memberJid);
-  const storeName = data.storeName || "Avez Store";
+  ensureGroupData(groupJid);
+  const g = data.groups?.[groupJid] || {};
+  const storeName = g.storeName || data.storeName || "Avez Store";
   const { date, time } = nowParts();
-  const template = (data.leaveText && data.leaveText.trim()) ? data.leaveText : DEFAULT_LEAVE;
+  const template = (g.leaveText && g.leaveText.trim())
+    ? g.leaveText
+    : ((data.leaveText && data.leaveText.trim()) ? data.leaveText : DEFAULT_LEAVE);
+
   return template
     .replace(/\{member\}/g, `@${sNum}`)
     .replace(/\{store\}/g, storeName)
@@ -95,10 +114,15 @@ const DEFAULT_CLOSE =
   `\n` +
   `_— Admin {store}_`;
 
-function buildOpen(customReason = "") {
-  const storeName = data.storeName || "Avez Store";
+function buildOpen(groupJid, customReason = "") {
+  ensureGroupData(groupJid);
+  const g = data.groups?.[groupJid] || {};
+  const storeName = g.storeName || data.storeName || "Avez Store";
   const { date, time } = nowParts();
-  const template = (data.openText && data.openText.trim()) ? data.openText : DEFAULT_OPEN;
+  const template = (g.openText && g.openText.trim())
+    ? g.openText
+    : ((data.openText && data.openText.trim()) ? data.openText : DEFAULT_OPEN);
+
   let text = template
     .replace(/\{store\}/g, storeName)
     .replace(/\{date\}/g, date)
@@ -109,10 +133,15 @@ function buildOpen(customReason = "") {
   return text;
 }
 
-function buildClose(customReason = "") {
-  const storeName = data.storeName || "Avez Store";
+function buildClose(groupJid, customReason = "") {
+  ensureGroupData(groupJid);
+  const g = data.groups?.[groupJid] || {};
+  const storeName = g.storeName || data.storeName || "Avez Store";
   const { date, time } = nowParts();
-  const template = (data.closeText && data.closeText.trim()) ? data.closeText : DEFAULT_CLOSE;
+  const template = (g.closeText && g.closeText.trim())
+    ? g.closeText
+    : ((data.closeText && data.closeText.trim()) ? data.closeText : DEFAULT_CLOSE);
+
   let text = template
     .replace(/\{store\}/g, storeName)
     .replace(/\{date\}/g, date)
@@ -145,44 +174,60 @@ const DEFAULT_DONE =
   `\n` +
   `_— Admin {store}_`;
 
-function buildProses() {
-  const storeName = data.storeName || "Avez Store";
+function buildProses(groupJid) {
+  ensureGroupData(groupJid);
+  const g = data.groups?.[groupJid] || {};
+  const storeName = g.storeName || data.storeName || "Avez Store";
   const { date, time } = nowParts();
-  const template = (data.prosesText && data.prosesText.trim()) ? data.prosesText : DEFAULT_PROSES;
+  const template = (g.prosesText && g.prosesText.trim())
+    ? g.prosesText
+    : ((data.prosesText && data.prosesText.trim()) ? data.prosesText : DEFAULT_PROSES);
+
   return template
     .replace(/\{store\}/g, storeName)
     .replace(/\{date\}/g, date)
     .replace(/\{time\}/g, time);
 }
 
-function buildDone() {
-  const storeName = data.storeName || "Avez Store";
+function buildDone(groupJid) {
+  ensureGroupData(groupJid);
+  const g = data.groups?.[groupJid] || {};
+  const storeName = g.storeName || data.storeName || "Avez Store";
   const { date, time } = nowParts();
-  const template = (data.doneText && data.doneText.trim()) ? data.doneText : DEFAULT_DONE;
+  const template = (g.doneText && g.doneText.trim())
+    ? g.doneText
+    : ((data.doneText && data.doneText.trim()) ? data.doneText : DEFAULT_DONE);
+
   return template
     .replace(/\{store\}/g, storeName)
     .replace(/\{date\}/g, date)
     .replace(/\{time\}/g, time);
 }
 
-// ─── List Katalog ─────────────────────────────────────────────────────────────
-function buildList(date, time, senderJid) {
+// ─── List Katalog (Per-Grup + Watermark Check) ────────────────────────────────
+function buildList(date, time, senderJid, groupJid) {
   const sNum = digits(senderJid);
-  const storeName = data.storeName || "AVEZ STORE";
-  const headerText = data.headerText && data.headerText.trim()
-    ? data.headerText
-    : storeName;
+  ensureGroupData(groupJid);
+  const g = data.groups?.[groupJid] || {};
+  const storeName = g.storeName || data.storeName || "AVEZ STORE";
+  const headerText = g.headerText && g.headerText.trim()
+    ? g.headerText
+    : (data.headerText && data.headerText.trim() ? data.headerText : storeName);
 
-  const keys = Object.keys(data.commands || {}).sort();
+  const groupCmds = g.commands || {};
+  const keys = Object.keys(groupCmds).sort();
   let itemList = "";
   if (keys.length > 0) {
     keys.forEach((k) => {
-      const hasImg = data.commands[k].imageUrl ? " 🖼️" : "";
-      itemList += `┊ 𐙚 *${data.commands[k].name}*${hasImg}\n`;
+      const hasImg = groupCmds[k].imageUrl ? " 🖼️" : "";
+      itemList += `┊ 𐙚 *${groupCmds[k].name}*${hasImg}\n`;
     });
   } else {
     itemList = `┊ _(Belum ada produk. Admin ketik .add command <nama>)_\n`;
   }
+
+  const plan = getGroupPlan(groupJid);
+  const watermark = plan === "FREE" ? BOT_WATERMARK : "";
 
   return (
     `╭────────────୨ৎ────────────╮\n` +
@@ -199,12 +244,16 @@ function buildList(date, time, senderJid) {
     itemList +
     `╰────────────────────────────────╯\n` +
     `\n` +
-    `\`\`\`    𐙚 𝗛𝗔𝗣𝗣𝗬 𝗦𝗛𝗢𝗣𝗣𝗜𝗡𝗚 & 𝗢𝗥𝗗𝗘𝗥𝗜𝗡𝗚 𐙚\`\`\``
+    `\`\`\`    𐙚 𝗛𝗔𝗣𝗣𝗬 𝗦𝗛𝗢𝗣𝗣𝗜𝗡𝗚 & 𝗢𝗥𝗗𝗘𝗥𝗜𝗡𝗚 𐙚\`\`\`` +
+    watermark
   );
 }
 
-// ─── Tampilan Detail Produk ───────────────────────────────────────────────────
-function buildProduct(productName, content) {
+// ─── Tampilan Detail Produk (Per-Grup + Watermark Check) ───────────────────────
+function buildProduct(productName, content, groupJid) {
+  const plan = getGroupPlan(groupJid);
+  const watermark = plan === "FREE" ? BOT_WATERMARK : "";
+
   return (
     `╭──────────────୨ৎ──────────────╮\n` +
     `𐙚 ${productName} 𐙚\n` +
@@ -212,7 +261,8 @@ function buildProduct(productName, content) {
     `\n` +
     content +
     `\n\n` +
-    `\`\`\`    𐙚 𝗧𝗛𝗔𝗡𝗞 𝗬𝗢𝗨 𝗙𝗢𝗥 𝗢𝗥𝗗𝗘𝗥𝗜𝗡𝗚 𐙚\`\`\``
+    `\`\`\`    𐙚 𝗧𝗛𝗔𝗡𝗞 𝗬𝗢𝗨 𝗙𝗢𝗥 𝗢𝗥𝗗𝗘𝗥𝗜𝗡𝗚 𐙚\`\`\`` +
+    watermark
   );
 }
 
@@ -237,10 +287,8 @@ function buildCatatReceipt(trx, sheetSuccess = true) {
   );
 }
 
-// ─── Rekap Transaksi ─────────────────────────────────────────────────────────
-function buildRekap(transactions = [], title = "HARI INI") {
-  const storeName = data.storeName || "AVEZ STORE";
-
+// ─── Rekap Transaksi (Per-Grup) ──────────────────────────────────────────────
+function buildRekap(transactions = [], title = "HARI INI", storeName = "AVEZ STORE") {
   if (!transactions.length) {
     return (
       `╭────────────୨ৎ────────────╮\n` +
@@ -285,13 +333,16 @@ function buildRekap(transactions = [], title = "HARI INI") {
     `━━━ 📋 *DAFTAR TRANSAKSI* ━━━\n` +
     orderList +
     `\n` +
-    `\`\`\`    𐙚 𝗟𝗔𝗣𝗢𝗥𝗔𝗡 𝗔𝗩𝗘𝗭 𝗦𝗧𝗢𝗥𝗘 𐙚\`\`\``
+    `\`\`\`    𐙚 𝗟𝗔𝗣𝗢𝗥𝗔𝗡 ${storeName.toUpperCase()} 𐙚\`\`\``
   );
 }
 
-// ─── Status Dashboard ─────────────────────────────────────────────────────────
+// ─── Status Dashboard (Per-Grup + Lisensi) ───────────────────────────────────
 function buildStatus(jid, groupName = "Grup Ini") {
-  const storeName = data.storeName || "AVEZ STORE";
+  ensureGroupData(jid);
+  const g = data.groups?.[jid] || {};
+  const storeName = g.storeName || data.storeName || "AVEZ STORE";
+
   const welcomeOn   = getGroupToggle(jid, "welcome", true);
   const leaveOn     = getGroupToggle(jid, "leave", true);
   const autoGreetOn = getGroupToggle(jid, "autoGreet", true);
@@ -301,6 +352,23 @@ function buildStatus(jid, groupName = "Grup Ini") {
 
   const badge = (b) => (b ? "✅ ON" : "❌ OFF");
 
+  const licStatus = isGroupActive(jid);
+  let lisensiText = "❌ *Belum Aktif* (Ketik .redeem <kode>)";
+  if (licStatus.active) {
+    const planBadge = licStatus.plan === "PREM" ? "💎 PREMIUM" : "🎀 FREE TIER";
+    if (licStatus.isLifetime) {
+      lisensiText = `✅ *Aktif Selamanya* (${planBadge})`;
+    } else {
+      const expDate = new Date(licStatus.expiredAt).toLocaleDateString("id-ID", {
+        day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit"
+      });
+      const sisaHari = Math.max(0, Math.ceil((licStatus.expiredAt - Date.now()) / (1000 * 60 * 60 * 24)));
+      lisensiText = `✅ *Aktif* (${planBadge})\n• Sisa Waktu : *${sisaHari} Hari*\n• Berakhir   : *${expDate}*`;
+    }
+  } else if (licStatus.status === "EXPIRED") {
+    lisensiText = "⚠️ *Masa Sewa Telah Habis / Expired*";
+  }
+
   return (
     `╭────────────୨ৎ────────────╮\n` +
     `𐙚 𝗦𝗧𝗔𝗧𝗨𝗦 & 𝗦𝗘𝗧𝗧𝗜𝗡𝗚 𝗕𝗢𝗧 𐙚\n` +
@@ -308,8 +376,11 @@ function buildStatus(jid, groupName = "Grup Ini") {
     `\n` +
     `🏪 *Store*       : ${storeName}\n` +
     `📍 *Grup*        : ${groupName}\n` +
-    `📦 *Katalog*     : ${Object.keys(data.commands || {}).length} item\n` +
-    `🛒 *Transaksi*   : ${(data.transactions || []).length} tercatat\n` +
+    `📦 *Katalog*     : ${Object.keys(g.commands || {}).length} item\n` +
+    `🛒 *Transaksi*   : ${(g.transactions || []).length} orderan\n` +
+    `\n` +
+    `━━━ 🎟️ *STATUS SEWA BOT* ━━━\n` +
+    `${lisensiText}\n` +
     `\n` +
     `━━━ ⚙️ *STATUS FITUR (ON/OFF)* ━━━\n` +
     `• Welcome Message  : ${badge(welcomeOn)}\n` +
@@ -326,62 +397,167 @@ function buildStatus(jid, groupName = "Grup Ini") {
   );
 }
 
-// ─── Admin Help Menu ──────────────────────────────────────────────────────────
-function adminHelp(prefix = ".") {
+// ─── Template Notifikasi Aktivasi / Lisensi ───────────────────────────────────
+function buildUnactivatedNotice() {
   return (
+    `╭────────────୨ৎ────────────╮\n` +
+    `𐙚 𝗕𝗢𝗧 𝗕𝗘𝗟𝗨𝗠 𝗔𝗞𝗧𝗜𝗙 𐙚\n` +
+    `╰────────────୨ৎ────────────╯\n` +
+    `\n` +
+    `⚠️ Bot WhatsApp belum diaktifkan di grup ini.\n\n` +
+    `👉 *Untuk Admin Toko:*\n` +
+    `Silakan hubungi *SuperAdmin* (wa.me/6282246703900) untuk mendapatkan kode aktivasi, lalu aktifkan dengan mengetik:\n` +
+    `*.redeem <kode_lisensi>*\n\n` +
+    `_Contoh: .redeem AEZ-FREE-7D-8K91_`
+  );
+}
+
+function buildExpiredNotice(expiredAt) {
+  const expStr = expiredAt ? new Date(expiredAt).toLocaleDateString("id-ID") : "-";
+  return (
+    `╭────────────୨ৎ────────────╮\n` +
+    `𐙚 𝗠𝗔𝗦𝗔 𝗦𝗘𝗪𝗔 𝗘𝗫𝗣𝗜𝗥𝗘𝗗 𐙚\n` +
+    `╰────────────୨ৎ────────────╯\n` +
+    `\n` +
+    `⚠️ Masa aktif sewa bot di grup ini telah *KEDALUWARSA / EXPIRED* (berakhir pada ${expStr}).\n\n` +
+    `Perintah bot di grup dinonaktifkan sementara.\n` +
+    `👉 Silakan hubungi *SuperAdmin* (wa.me/6282246703900) untuk perpanjang sewa bot, lalu masukkan kode baru:\n` +
+    `*.redeem <kode_lisensi>*`
+  );
+}
+
+function buildMaintenanceNotice(reason = "") {
+  return (
+    `╭────────────୨ৎ────────────╮\n` +
+    `𐙚 𝗦𝗜𝗦𝗧𝗘𝗠 𝗠𝗔𝗜𝗡𝗧𝗘𝗡𝗔𝗡𝗖𝗘 𐙚\n` +
+    `╰────────────୨ৎ────────────╯\n` +
+    `\n` +
+    `⚠️ *Pemberitahuan Pemeliharaan Server*\n` +
+    `Bot saat ini sedang dalam proses maintenance / update sistem.\n` +
+    (reason ? `📌 *Alasan:* ${reason}\n\n` : `\n`) +
+    `Semua perintah dinonaktifkan sementara. Kami akan segera kembali online!\n\n` +
+    `_— SuperAdmin AEZ Store Bot_`
+  );
+}
+
+function buildRedeemSuccess(result) {
+  const planBadge = result.plan === "PREM" ? "💎 PREMIUM (Tanpa Watermark)" : "🎀 FREE TIER (Dengan Watermark)";
+  const durasiText = result.isLifetime
+    ? "Aktif Selamanya (Lifetime)"
+    : `${result.days} Hari (Berakhir: ${new Date(result.expiredAt).toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" })})`;
+
+  return (
+    `╭────────────୨ৎ────────────╮\n` +
+    `𐙚 𝗔𝗞𝗧𝗜𝗩𝗔𝗦𝗜 𝗕𝗘𝗥𝗛𝗔𝗦𝗜𝗟 𐙚\n` +
+    `╰────────────୨ৎ────────────╯\n` +
+    `\n` +
+    `🎉 Selamat! Bot telah aktif di grup ini.\n` +
+    `\n` +
+    `📦 *Tipe Paket* : ${planBadge}\n` +
+    `⏳ *Masa Aktif* : *${durasiText}*\n` +
+    `\n` +
+    `Sekarang Anda dapat mengatur toko:\n` +
+    `• *.add namastore <nama>* — set nama toko Anda\n` +
+    `• *.add command <nama>* — buat produk baru\n` +
+    `• *.editlist <kode> <isi>* — isi pricelist produk\n` +
+    `• *list* — melihat katalog toko Anda\n\n` +
+    `\`\`\`    𐙚 𝗦𝗘𝗟𝗔𝗠𝗔𝗧 𝗕𝗘𝗥𝗝𝗨𝗔𝗟𝗔𝗡 𐙚\`\`\``
+  );
+}
+
+function buildListCode(licenses = {}) {
+  const keys = Object.keys(licenses);
+  if (!keys.length) {
+    return (
+      `╭────────────୨ৎ────────────╮\n` +
+      `𐙚 𝗗𝗔𝗙𝗧𝗔𝗥 𝗞𝗢𝗗𝗘 𝗟𝗜𝗦𝗘𝗡𝗦𝗜 𐙚\n` +
+      `╰────────────୨ৎ────────────╯\n\n` +
+      `Belum ada kode lisensi yang dibuat.\n` +
+      `Buat kode baru dengan:\n` +
+      `*.gencode free 7* atau *.gencode prem 30*`
+    );
+  }
+
+  let unusedText = "";
+  let usedText   = "";
+  let unusedCount = 0;
+  let usedCount   = 0;
+
+  keys.sort((a, b) => licenses[b].createdAt - licenses[a].createdAt).forEach((k) => {
+    const lic = licenses[k];
+    const planIcon = lic.plan === "PREM" ? "💎" : "🎀";
+    const durasi = lic.isLifetime ? "Lifetime" : `${lic.days} Hari`;
+    if (!lic.isUsed) {
+      unusedCount++;
+      unusedText += `• \`${lic.code}\` — ${planIcon} ${lic.plan} (${durasi})\n`;
+    } else {
+      usedCount++;
+      const usedDate = new Date(lic.usedAt).toLocaleDateString("id-ID");
+      usedText += `• \`${lic.code}\` — Digunakan (${usedDate})\n`;
+    }
+  });
+
+  return (
+    `╭────────────୨ৎ────────────╮\n` +
+    `𐙚 𝗗𝗔𝗙𝗧𝗔𝗥 𝗞𝗢𝗗𝗘 𝗟𝗜𝗦𝗘𝗡𝗦𝗜 𐙚\n` +
+    `╰────────────୨ৎ────────────╯\n` +
+    `\n` +
+    `🎟️ *KODE AKTIF / BELUM TERPAKAI (${unusedCount}):*\n` +
+    (unusedText || `_(Tidak ada kode aktif)_\n`) +
+    `\n` +
+    `🔒 *KODE TERPAKAI (${usedCount}):*\n` +
+    (usedText ? usedText.slice(0, 500) : `_(Belum ada yang terpakai)_\n`) +
+    `\n` +
+    `_Generate kode baru: .gencode <free|prem> <1-365|lifetime>_`
+  );
+}
+
+// ─── Admin Help Menu ──────────────────────────────────────────────────────────
+function adminHelp(prefix = ".", isSuperAdmin = false) {
+  let text =
     `╭────────────୨ৎ────────────╮\n` +
     `𐙚 𝗕𝗔𝗡𝗧𝗨𝗔𝗡 & 𝗖𝗢𝗠𝗠𝗔𝗡𝗗 𐙚\n` +
     `╰────────────୨ৎ────────────╯\n\n` +
     `━━━ 🛍️ *UNTUK MEMBER* ━━━\n` +
-    `• Ketik *list* — lihat katalog produk\n` +
-    `• Ketik *<nama produk>* (mis: capcut, pay zippy) — lihat detail\n\n` +
-    `━━━ 📊 *REKAP & TRANSAKSI RESELLER* ━━━\n` +
+    `• Ketik *list* — lihat katalog produk toko\n` +
+    `• Ketik *<nama produk>* (mis: capcut, pay) — lihat detail\n\n` +
+    `━━━ 🛡️ *UNTUK ADMIN TOKO* ━━━\n` +
+    `• *${prefix}redeem <kode>* — aktivasi sewa bot di grup\n` +
+    `• *${prefix}status* / *${prefix}settings* — cek status sewa & fitur\n` +
+    `• *${prefix}add namastore <nama>* — ubah nama toko Anda\n` +
+    `• *${prefix}setheader <teks>* — ubah header katalog list\n` +
+    `• *${prefix}add command <nama>* — tambah produk baru\n` +
+    `• *${prefix}editlist <kode> <isi>* — edit pricelist produk\n` +
+    `• *${prefix}setimg <kode>* (reply foto/link) — pasang gambar/QRIS\n` +
+    `• *${prefix}delimg <kode>* — hapus gambar produk\n` +
+    `• *${prefix}del <kode>* / *${prefix}rename <kode> <nama baru>*\n` +
+    `• *${prefix}cmds* — daftar seluruh produk toko\n\n` +
+    `━━━ 📊 *TRANSAKSI RESELLER* ━━━\n` +
     `• *${prefix}catat <modal> <jual> <produk>* — catat orderan\n` +
-    `  _Contoh: ${prefix}catat 8k 10k netflix 1b_\n` +
-    `• *${prefix}rekap* — lihat omset & laba hari ini\n` +
-    `• *${prefix}rekapmingguan* — rekap 7 hari terakhir\n` +
-    `• *${prefix}rekapbulanan* — rekap bulan ini\n` +
-    `• *${prefix}rekapall* — rekap seluruh transaksi\n\n` +
-    `━━━ ⚙️ *SETTING & STATUS BOT* ━━━\n` +
-    `• *${prefix}status* / *${prefix}settings* — dashboard status bot\n` +
-    `• *${prefix}ping* — cek respon bot\n\n` +
-    `━━━ 🔘 *SWITCH TOGGLE (ON / OFF)* ━━━\n` +
-    `• *${prefix}welcome on / off* — saklar sambutan member masuk\n` +
-    `• *${prefix}out on / off* — saklar ucapan member keluar\n` +
-    `• *${prefix}autogreet on / off* — saklar auto sapaan halo/hai\n` +
-    `• *${prefix}autoschedule on / off* — saklar auto buka/tutup\n` +
-    `• *${prefix}dmreply on / off* — saklar auto-reply chat pribadi (DM)\n\n` +
-    `━━━ 🖼️ *GAMBAR PRODUK & PAYMENT* ━━━\n` +
-    `• *${prefix}setimg <kode>* (reply foto) — pasang gambar via cloud upload\n` +
-    `• *${prefix}setimg <kode> <url>* — pasang gambar via direct link\n` +
-    `• *${prefix}delimg <kode>* — hapus gambar dari produk\n\n` +
-    `━━━ 🚪 *BUKA & TUTUP GRUP* ━━━\n` +
-    `• *${prefix}open* / *${prefix}buka* [catatan] — buka grup sekarang\n` +
-    `• *${prefix}close* / *${prefix}tutup* [alasan] — tutup grup sekarang\n` +
-    `• *${prefix}autoopen <HH:MM / off>* — set jam buka otomatis (cth: 06:00)\n` +
-    `• *${prefix}autoclose <HH:MM / off>* — set jam tutup otomatis (cth: 22:00)\n` +
-    `• *${prefix}schedule* — cek status jadwal buka & tutup\n` +
-    `• *${prefix}setopen <pesan>* / *${prefix}resetopen*\n` +
-    `• *${prefix}setclose <pesan>* / *${prefix}resetclose*\n\n` +
-    `━━━ 💬 *CUSTOM PESAN* ━━━\n` +
-    `• *${prefix}setwelcome <pesan>* / *${prefix}resetwelcome*\n` +
-    `• *${prefix}setout <pesan>* / *${prefix}resetout*\n` +
-    `• *${prefix}setdm <pesan>* / *${prefix}resetdm* — atur pesan balas DM\n\n` +
-    `━━━ 📦 *MANAJEMEN PRODUK* ━━━\n` +
-    `• *${prefix}add command <nama>* — buat produk baru\n` +
-    `• *${prefix}editlist <kode> <isi>* — isi/edit konten produk\n` +
-    `• *${prefix}del <kode>* — hapus produk\n` +
-    `• *${prefix}rename <kode> <nama baru>* — ganti nama/kode\n` +
-    `• *${prefix}cmds* — lihat seluruh kode produk\n` +
-    `• *${prefix}setheader <teks>* — set judul header list\n` +
-    `• *${prefix}add namastore <nama>* — ubah nama store\n\n` +
-    `━━━ 📑 *STATUS PESANAN* ━━━\n` +
-    `• *${prefix}proses* & *${prefix}done* — kirim notifikasi order\n` +
-    `• *${prefix}setproses <pesan>* & *${prefix}setdone <pesan>*\n\n` +
-    `━━━ 📢 *BROADCAST (OWNER)* ━━━\n` +
-    `• *${prefix}broadcast <pesan>* — tag seluruh member grup\n\n` +
-    `\`\`\`    𐙚 𝗔𝗩𝗘𝗭 𝗦𝗧𝗢𝗥𝗘 𝗕𝗢𝗧 𐙚\`\`\``
-  );
+    `• *${prefix}rekap* — rekap omset & laba toko hari ini\n` +
+    `• *${prefix}rekap mingguan* / *${prefix}rekap bulanan*\n\n` +
+    `━━━ 🚪 *OPERASIONAL GRUP* ━━━\n` +
+    `• *${prefix}open* & *${prefix}close* — buka/tutup grup manual\n` +
+    `• *${prefix}autoopen 06:00* & *${prefix}autoclose 22:00*\n` +
+    `• *${prefix}schedule* — cek jadwal buka/tutup\n` +
+    `• *${prefix}proses* & *${prefix}done* — notifikasi orderan\n\n` +
+    `━━━ 🔘 *TOGGLE ON/OFF* ━━━\n` +
+    `• *${prefix}welcome on/off* • *${prefix}out on/off*\n` +
+    `• *${prefix}autogreet on/off* • *${prefix}autoschedule on/off*\n`;
+
+  if (isSuperAdmin) {
+    text +=
+      `\n━━━ 👑 *SUPERADMIN OWNER ONLY* ━━━\n` +
+      `• *${prefix}gencode <free|prem> <1-365|lifetime>* — buat voucher\n` +
+      `• *${prefix}listcode* — lihat seluruh kode lisensi\n` +
+      `• *${prefix}maintenance on [pesan]* / *off* — maintenance global\n` +
+      `• *${prefix}bcall <pesan>* — broadcast ke SELURUH grup bot\n` +
+      `• *${prefix}scrapecontacts* — ambil semua nomor WA ke Spreadsheet\n` +
+      `• *${prefix}listgrup* — pantau semua grup yang diikuti bot\n`;
+  }
+
+  text += `\n\`\`\`    𐙚 𝗔𝗩𝗘𝗭 𝗦𝗧𝗢𝗥𝗘 𝗕𝗢𝗧 𐙚\`\`\``;
+  return text;
 }
 
 module.exports = {
@@ -402,5 +578,10 @@ module.exports = {
   buildCatatReceipt,
   buildRekap,
   buildStatus,
+  buildUnactivatedNotice,
+  buildExpiredNotice,
+  buildMaintenanceNotice,
+  buildRedeemSuccess,
+  buildListCode,
   adminHelp,
 };
