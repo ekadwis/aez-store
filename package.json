@@ -5,7 +5,8 @@
   "main": "bot.js",
   "scripts": {
     "start": "node bot.js",
-    "dev": "node --watch bot.js"
+    "dev": "node --watch bot.js",
+    "postinstall": "node patch-baileys.js"
   },
   "dependencies": {
     "@whiskeysockets/baileys": "^6.7.9",

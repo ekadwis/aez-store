@@ -1,6 +1,48 @@
+const fs = require("fs");
+const path = require("path");
 const { downloadContentFromMessage } = require("@whiskeysockets/baileys");
 const { CONFIG } = require("../config");
 const { data, ensureGroupData }   = require("../data");
+
+const ASSETS_DIR = path.join(__dirname, "..", "..", "assets");
+
+// Antrean pengiriman berurutan agar bot tidak menembak banyak pesan sekaligus
+let sendQueue = Promise.resolve();
+
+function delayMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function randomDelay(minMs, maxMs) {
+  return minMs + Math.floor(Math.random() * (maxMs - minMs + 1));
+}
+
+/**
+ * Mengirim pesan dengan antrean rate-limit, simulasi mengetik, dan jeda acak anti-ban
+ */
+function humanSendMessage(sock, jid, content, options = {}) {
+  const task = async () => {
+    if (!sock || !jid) return null;
+    const { isBroadcast = false, minDelayMs, maxDelayMs, ...sendOpts } = options;
+    const min = minDelayMs ?? (isBroadcast ? 6000 : 2500);
+    const max = maxDelayMs ?? (isBroadcast ? 12000 : 5500);
+
+    try {
+      await sock.sendPresenceUpdate("composing", jid);
+    } catch {}
+    await delayMs(randomDelay(min, max));
+    try {
+      await sock.sendPresenceUpdate("paused", jid);
+    } catch {}
+
+    return sock.sendMessage(jid, content, sendOpts);
+  };
+
+  // Jaga agar antrean tetap lanjut walau satu pesan gagal
+  const next = sendQueue.then(task, task);
+  sendQueue = next.catch(() => {});
+  return next;
+}
 
 function digits(s) {
   return (s || "").toString().split("@")[0].split(":")[0].replace(/\D/g, "");
@@ -64,8 +106,9 @@ function isOwner(jidOrMsg) {
   if (typeof jidOrMsg === "string") {
     candidates.push(jidOrMsg);
   } else if (typeof jidOrMsg === "object") {
-    if (jidOrMsg.key?.participant) candidates.push(jidOrMsg.key.participant);
     if (jidOrMsg.key?.participantPn) candidates.push(jidOrMsg.key.participantPn);
+    if (jidOrMsg.participantPn) candidates.push(jidOrMsg.participantPn);
+    if (jidOrMsg.key?.participant) candidates.push(jidOrMsg.key.participant);
     if (jidOrMsg.key?.remoteJid) candidates.push(jidOrMsg.key.remoteJid);
     if (jidOrMsg.participant) candidates.push(jidOrMsg.participant);
     if (jidOrMsg.sender) candidates.push(jidOrMsg.sender);
@@ -123,12 +166,24 @@ async function canEdit(sock, jid, sender, msg) {
   if (isOwner(msg) || isOwner(sender) || isOwner(jid)) return true;
   if (!jid.endsWith("@g.us")) return false;
   try {
-    const md   = await sock.groupMetadata(jid);
-    const sNum = digits(sender);
+    const md = await sock.groupMetadata(jid);
+    const senderCandidates = [
+      sender,
+      msg?.key?.participantPn,
+      msg?.participantPn,
+      msg?.key?.participant,
+      msg?.participant,
+    ].filter(Boolean);
+    const senderNums = senderCandidates.map((c) => digits(c)).filter(Boolean);
+
     for (const p of md.participants) {
       const isAdmin = p.admin === "admin" || p.admin === "superadmin";
       if (!isAdmin) continue;
-      if (p.id === sender || (sNum && digits(p.id) === sNum)) return true;
+      if (senderCandidates.includes(p.id) || (p.phoneNumber && senderCandidates.includes(p.phoneNumber))) {
+        return true;
+      }
+      const pNum = digits(p.phoneNumber || p.id);
+      if (pNum && senderNums.includes(pNum)) return true;
     }
   } catch (e) {
     console.log("Gagal ambil admin grup:", e.message);
@@ -183,8 +238,10 @@ function formatRupiah(num) {
 /**
  * Mengirim transaksi atau data kontak ke Webhook Google Apps Script
  */
-async function sendToGoogleSheet(payload) {
-  const sheetUrl = process.env.SHEET_URL || CONFIG.sheetUrl || "";
+async function sendToGoogleSheet(payload, customSheetUrl = null) {
+  const sheetUrl = customSheetUrl !== null
+    ? customSheetUrl
+    : (process.env.SHEET_URL || CONFIG.sheetUrl || "");
   if (!sheetUrl) return { success: false, message: "sheetUrl belum dikonfigurasi" };
 
   try {
@@ -338,6 +395,43 @@ async function uploadImageBuffer(buffer, filename = "image.jpg") {
   throw new Error("Gagal mengupload gambar ke cloud hosting. Silakan coba lagi atau masukkan direct URL (.setimg <kode> <url>)");
 }
 
+/**
+ * Simpan buffer gambar secara lokal di folder assets/ (aman untuk QRIS & katalog)
+ */
+function saveLocalImage(buffer, jid, key) {
+  if (!fs.existsSync(ASSETS_DIR)) {
+    fs.mkdirSync(ASSETS_DIR, { recursive: true });
+  }
+  const safeJid = digits(jid) || "dm";
+  const safeKey = (key || "img").toLowerCase().replace(/[^a-z0-9_-]/g, "_").slice(0, 40);
+  const filename = `${safeJid}_${safeKey}_${Date.now()}.jpg`;
+  const fullPath = path.join(ASSETS_DIR, filename);
+  fs.writeFileSync(fullPath, buffer);
+  return `assets/${filename}`;
+}
+
+function resolveLocalImage(imagePath) {
+  if (!imagePath || imagePath.startsWith("http://") || imagePath.startsWith("https://")) {
+    return null;
+  }
+  const fullPath = path.resolve(__dirname, "..", "..", imagePath);
+  if (!fullPath.startsWith(ASSETS_DIR + path.sep) && fullPath !== ASSETS_DIR) {
+    return null;
+  }
+  return fs.existsSync(fullPath) ? fullPath : null;
+}
+
+function deleteLocalImage(imagePath) {
+  const fullPath = resolveLocalImage(imagePath);
+  if (fullPath) {
+    try {
+      fs.unlinkSync(fullPath);
+    } catch (e) {
+      console.log("⚠️ Gagal hapus file gambar lokal:", e.message);
+    }
+  }
+}
+
 module.exports = {
   digits,
   normNum,
@@ -353,4 +447,8 @@ module.exports = {
   scrapeAllGroupContacts,
   downloadImageBuffer,
   uploadImageBuffer,
+  saveLocalImage,
+  resolveLocalImage,
+  deleteLocalImage,
+  humanSendMessage,
 };

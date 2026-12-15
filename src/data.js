@@ -1,16 +1,18 @@
-const fs    = require("fs");
-const path  = require("path");
+const fs = require("fs");
+const path = require("path");
 const https = require("https");
 const { CONFIG } = require("./config");
 
 const DATA_PATH = path.join(__dirname, "..", "data.json");
 
 const GIST_TOKEN = process.env.GIST_TOKEN || CONFIG.gistToken || "";
-const GIST_ID    = process.env.GIST_ID    || CONFIG.gistId    || "";
-const GIST_FILE  = "data.json";
+const GIST_ID = process.env.GIST_ID || CONFIG.gistId || "";
+const GIST_FILE = "data.json";
+
+const PRIMARY_OWNER = (Array.isArray(CONFIG.ownerNumbers) && CONFIG.ownerNumbers[0]) || "082246703900";
 
 const DEFAULT_DATA = {
-  storeName: "AVEZ STORE",
+  storeName: "AEZ STORE",
   maintenance: {
     active: false,
     reason: "",
@@ -26,7 +28,7 @@ const DEFAULT_DATA = {
   doneText: "",
   openText: "",
   closeText: "",
-  dmReplyText: "Saya hanya bot, jika ingin melakukan order silahkan chat ke grup / dm owner 082246703900",
+  dmReplyText: `Saya hanya bot, jika ingin melakukan order silahkan chat ke grup / dm owner ${PRIMARY_OWNER}`,
   toggles: {
     welcome: true,
     leave: true,
@@ -50,13 +52,13 @@ function applyData(source) {
     }
   }
   Object.assign(data, DEFAULT_DATA, source, {
-    maintenance:  { ...DEFAULT_DATA.maintenance,  ...(source.maintenance || {}) },
-    licenses:     source.licenses || {},
-    groups:       source.groups || {},
-    commands:     source.commands || {},
+    maintenance: { ...DEFAULT_DATA.maintenance, ...(source.maintenance || {}) },
+    licenses: source.licenses || {},
+    groups: source.groups || {},
+    commands: source.commands || {},
     transactions: source.transactions || [],
-    toggles:      { ...DEFAULT_DATA.toggles,      ...(source.toggles || {}) },
-    schedule:     { ...DEFAULT_DATA.schedule,     ...(source.schedule || {}) },
+    toggles: { ...DEFAULT_DATA.toggles, ...(source.toggles || {}) },
+    schedule: { ...DEFAULT_DATA.schedule, ...(source.schedule || {}) },
   });
 }
 
@@ -69,9 +71,20 @@ if (fs.existsSync(DATA_PATH)) {
   }
 }
 
+let gistBackupTimer = null;
+
+function writeDataAtomic() {
+  const tmpPath = `${DATA_PATH}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2));
+  fs.renameSync(tmpPath, DATA_PATH);
+}
+
 function saveData() {
-  fs.writeFileSync(DATA_PATH, JSON.stringify(data, null, 2));
-  backupToGist().catch((e) => console.log("⚠️  Gist backup gagal:", e.message));
+  writeDataAtomic();
+  if (gistBackupTimer) clearTimeout(gistBackupTimer);
+  gistBackupTimer = setTimeout(() => {
+    backupToGist().catch((e) => console.log("⚠️  Gist backup gagal:", e.message));
+  }, 2000);
 }
 
 function gistRequest(method, body) {
@@ -130,7 +143,7 @@ async function restoreFromGist() {
     }
     const remote = JSON.parse(file.content);
     applyData(remote);
-    fs.writeFileSync(DATA_PATH, JSON.stringify(data, null, 2));
+    writeDataAtomic();
     console.log(`☁️  Data di-restore dari Gist! (${Object.keys(data.groups || {}).length} grup, ${Object.keys(data.licenses || {}).length} lisensi)`);
     return true;
   } catch (e) {
@@ -157,6 +170,7 @@ function ensureGroupData(jid) {
       closeText: data.closeText || "",
       prosesText: data.prosesText || "",
       doneText: data.doneText || "",
+      sheetUrl: "",
     };
   }
 
@@ -233,9 +247,35 @@ function generateLicenseCode(planType = "FREE", daysInput = 7) {
   return data.licenses[code];
 }
 
-function redeemLicense(jid, inputCode, groupSubject = "") {
+function redeemLicense(jid, inputCode, groupSubject = "", isSuper = false) {
   if (!data.licenses) data.licenses = {};
   const code = (inputCode || "").trim().toUpperCase();
+
+  // Kode lifetime otomatis khusus Owner
+  if (code === "AEZSTORE") {
+    if (!isSuper) {
+      return { success: false, message: "Kode lisensi ini khusus untuk Owner Bot." };
+    }
+    const now = Date.now();
+    ensureGroupData(jid);
+    data.groups[jid].license = {
+      plan: "PREM",
+      code: "AEZSTORE",
+      activatedAt: now,
+      expiredAt: null,
+      isLifetime: true,
+      groupName: groupSubject || "Grup",
+    };
+    delete data.groups[jid].lastLicenseNoticeDate;
+    saveData();
+    return {
+      success: true,
+      plan: "PREM",
+      days: "lifetime",
+      isLifetime: true,
+      expiredAt: null,
+    };
+  }
 
   const lic = data.licenses[code];
   if (!lic) {
@@ -269,6 +309,7 @@ function redeemLicense(jid, inputCode, groupSubject = "") {
     isLifetime: lic.isLifetime,
     groupName: groupSubject || "Grup",
   };
+  delete currentG.lastLicenseNoticeDate;
 
   saveData();
 

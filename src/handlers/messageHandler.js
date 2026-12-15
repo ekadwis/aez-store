@@ -1,3 +1,4 @@
+const fs = require("fs");
 const { CONFIG } = require("../config");
 const {
   data,
@@ -28,7 +29,10 @@ const {
   sendToGoogleSheet,
   scrapeAllGroupContacts,
   downloadImageBuffer,
-  uploadImageBuffer,
+  saveLocalImage,
+  resolveLocalImage,
+  deleteLocalImage,
+  humanSendMessage,
 } = require("../utils/helpers");
 const {
   buildWelcome,
@@ -58,13 +62,14 @@ async function handleMessage(sock, msg) {
   const jid = msg.key.remoteJid;
   if (!jid) return;
 
-  const sender = msg.key.participant || msg.participant || jid;
+  // Dukung format JID @lid dengan memprioritaskan participantPn
+  const sender = msg.key.participantPn || msg.participantPn || msg.key.participant || msg.participant || jid;
   const raw    = getText(msg);
   const text   = raw.trim();
   const lower  = text.toLowerCase();
   const prefix = CONFIG.prefix || ".";
 
-  const reply  = (t, extra = {}) => sock.sendMessage(jid, { text: t, ...extra });
+  const reply  = (t, extra = {}) => humanSendMessage(sock, jid, { text: t, ...extra });
   const isSuper = isOwner(msg) || isOwner(sender) || isOwner(jid);
 
   // =========================================================================
@@ -77,10 +82,14 @@ async function handleMessage(sock, msg) {
       const dmReplyOn = data.toggles?.dmReply ?? true;
       if (dmReplyOn && text) {
         const now = Date.now();
+        for (const [k, ts] of dmCooldowns.entries()) {
+          if (now - ts > 60000) dmCooldowns.delete(k);
+        }
         const lastSent = dmCooldowns.get(sender) || 0;
         if (now - lastSent > 60000) {
           dmCooldowns.set(sender, now);
-          const defaultDmMsg = "Saya hanya bot, jika ingin melakukan order silahkan chat ke grup / dm owner 082246703900";
+          const primaryOwner = (Array.isArray(CONFIG.ownerNumbers) && CONFIG.ownerNumbers[0]) || "082246703900";
+          const defaultDmMsg = `Saya hanya bot, jika ingin melakukan order silahkan chat ke grup / dm owner ${primaryOwner}`;
           const dmText = (data.dmReplyText && data.dmReplyText.trim()) ? data.dmReplyText : defaultDmMsg;
           await reply(dmText);
         }
@@ -105,9 +114,11 @@ async function handleMessage(sock, msg) {
   // 3. COMMANDS (SUPERADMIN, ADMIN TOKO & MEMBER)
   // =========================================================================
   if (text.startsWith(prefix)) {
-    const cmd     = lower.slice(prefix.length).split(" ")[0];
+    const rawAfterPrefix = text.slice(prefix.length);
+    const cmdMatch = rawAfterPrefix.match(/^(\S+)([\s\S]*)$/);
+    const cmd     = cmdMatch ? cmdMatch[1].toLowerCase() : "";
     const cmdFull = lower.slice(prefix.length);
-    const rest    = text.slice(prefix.length + cmd.length + 1);
+    const rest    = cmdMatch ? cmdMatch[2].replace(/^[\s]+/, "") : "";
 
     // .help / .menu
     if (cmd === "help" || cmd === "menu") {
@@ -173,7 +184,7 @@ async function handleMessage(sock, msg) {
           const jids = Object.keys(groupList);
           const notice = buildMaintenanceNotice(reason);
           for (const gjid of jids) {
-            sock.sendMessage(gjid, { text: notice }).catch(() => {});
+            await humanSendMessage(sock, gjid, { text: notice }, { isBroadcast: true }).catch(() => {});
           }
           return reply(`✅ Mode Maintenance *DIAKTIFKAN*. Notifikasi disiarkan ke ${jids.length} grup.`);
         } catch (e) {
@@ -199,7 +210,7 @@ async function handleMessage(sock, msg) {
             `_— SuperAdmin AEZ Store Bot_`;
 
           for (const gjid of jids) {
-            sock.sendMessage(gjid, { text: notice }).catch(() => {});
+            await humanSendMessage(sock, gjid, { text: notice }, { isBroadcast: true }).catch(() => {});
           }
           return reply(`✅ Mode Maintenance *DINONAKTIFKAN*. Bot kembali online di ${jids.length} grup.`);
         } catch (e) {
@@ -225,7 +236,7 @@ async function handleMessage(sock, msg) {
         let successCount = 0;
         for (const gjid of jids) {
           try {
-            await sock.sendMessage(gjid, { text: broadcastText });
+            await humanSendMessage(sock, gjid, { text: broadcastText }, { isBroadcast: true });
             successCount++;
           } catch (e) {}
         }
@@ -301,24 +312,12 @@ async function handleMessage(sock, msg) {
         if (md && md.subject) groupName = md.subject;
       } catch (e) {}
 
-      const res = redeemLicense(jid, rest.trim(), groupName);
+      const res = redeemLicense(jid, rest.trim(), groupName, isSuper);
       if (!res.success) {
         return reply(`❌ *Aktivasi Gagal!*\n${res.message}`);
       }
 
       return reply(buildRedeemSuccess(res));
-    }
-
-    // ─── STATUS DASHBOARD GRUP ──────────────────────────────────────────────
-    if (cmd === "status" || cmd === "botstatus" || cmd === "settings") {
-      let groupName = "Grup Ini";
-      try {
-        if (jid.endsWith("@g.us")) {
-          const md = await sock.groupMetadata(jid);
-          if (md && md.subject) groupName = md.subject;
-        }
-      } catch (e) {}
-      return reply(buildStatus(jid, groupName));
     }
 
     // =========================================================================
@@ -342,6 +341,18 @@ async function handleMessage(sock, msg) {
     const allowed = await canEdit(sock, jid, sender, msg);
     if (!allowed) {
       return reply(`🚫 Maaf, hanya *admin grup* yang bisa mengubah setelan/data bot.\nKetik *${prefix}help* untuk info.`);
+    }
+
+    // ─── STATUS DASHBOARD GRUP ──────────────────────────────────────────────
+    if (cmd === "status" || cmd === "botstatus" || cmd === "settings") {
+      let groupName = "Grup Ini";
+      try {
+        if (jid.endsWith("@g.us")) {
+          const md = await sock.groupMetadata(jid);
+          if (md && md.subject) groupName = md.subject;
+        }
+      } catch (e) {}
+      return reply(buildStatus(jid, groupName));
     }
 
     ensureGroupData(jid);
@@ -389,6 +400,9 @@ async function handleMessage(sock, msg) {
 
       addGroupTransaction(jid, trxData);
 
+      const customSheet = g.sheetUrl && g.sheetUrl.trim() ? g.sheetUrl.trim() : null;
+      const targetSheetUrl = customSheet || (isSuper ? null : "");
+
       const sheetResult = await sendToGoogleSheet({
         date,
         time,
@@ -398,9 +412,34 @@ async function handleMessage(sock, msg) {
         profit: profitVal,
         admin: `@${sNum}`,
         storeName: g.storeName || "Toko",
-      });
+      }, targetSheetUrl);
 
       return reply(buildCatatReceipt(trxData, sheetResult.success));
+    }
+
+    if (cmd === "setsheet") {
+      const val = rest.trim();
+      if (!val) {
+        const cur = g.sheetUrl && g.sheetUrl.trim() ? g.sheetUrl.trim() : "Belum diset";
+        return reply(
+          `📊 *Google Sheet Grup*\n` +
+          `Status saat ini: ${cur === "Belum diset" ? "➖ Belum diset" : `✅ Aktif\n🔗 ${cur}`}\n\n` +
+          `Cara atur:\n` +
+          `• *${prefix}setsheet <url_apps_script>* — sambungkan ke Sheet toko Anda\n` +
+          `• *${prefix}setsheet off* — hapus Sheet grup ini`
+        );
+      }
+      if (val.toLowerCase() === "off" || val.toLowerCase() === "hapus") {
+        g.sheetUrl = "";
+        saveData();
+        return reply(`✅ Custom Google Sheet grup ini dihapus. Pencatatan kembali ke lokal bot.`);
+      }
+      if (!val.startsWith("http://") && !val.startsWith("https://")) {
+        return reply(`⚠️ URL tidak valid! Harus diawali *https://* (URL Web App Google Apps Script).`);
+      }
+      g.sheetUrl = val;
+      saveData();
+      return reply(`✅ Google Sheet khusus grup ini berhasil disimpan!\nSetiap *.catat* di grup ini sekarang otomatis masuk ke Sheet Anda.`);
     }
 
     // ─── REKAP TRANSAKSI (PER-GRUP) ─────────────────────────────────────────
@@ -510,6 +549,7 @@ async function handleMessage(sock, msg) {
       const key = matchGroupCodePrefix(rest, jid) || rest.trim().toLowerCase();
       if (g.commands[key]) {
         const nm = g.commands[key].name;
+        deleteLocalImage(g.commands[key].imageUrl);
         delete g.commands[key];
         saveData();
         return reply(`🗑️ Produk *${nm}* dihapus dari grup ini.`);
@@ -557,11 +597,8 @@ async function handleMessage(sock, msg) {
 
     // ─── GAMBAR PRODUK / PAYMENT (PER-GRUP) ─────────────────────────────────
     if (cmd === "setimg" || cmd === "addimg") {
-      const parts = rest.trim().split(/\s+/);
-      const keyOrUrl = parts[0]?.toLowerCase();
-      const maybeUrl = parts.slice(1).join(" ").trim();
-
-      if (!keyOrUrl) {
+      const trimmedRest = rest.trim();
+      if (!trimmedRest) {
         return reply(
           `Format *${prefix}setimg*:\n\n` +
           `• Reply/kirim foto dengan caption: *${prefix}setimg <kode>*\n` +
@@ -569,17 +606,17 @@ async function handleMessage(sock, msg) {
         );
       }
 
-      let targetKey = matchGroupCodePrefix(rest, jid);
+      const parts = trimmedRest.split(/\s+/);
+      const lastPart = parts[parts.length - 1];
       let directUrl = "";
+      let targetKey = "";
 
-      if (maybeUrl && (maybeUrl.startsWith("http://") || maybeUrl.startsWith("https://"))) {
-        targetKey = keyOrUrl;
-        directUrl = maybeUrl;
-      } else if (parts.length >= 2 && (parts[parts.length - 1].startsWith("http://") || parts[parts.length - 1].startsWith("https://"))) {
-        directUrl = parts[parts.length - 1];
-        targetKey = parts.slice(0, -1).join(" ").toLowerCase();
+      if (parts.length >= 2 && (lastPart.startsWith("http://") || lastPart.startsWith("https://"))) {
+        directUrl = lastPart;
+        const keyCandidate = parts.slice(0, -1).join(" ");
+        targetKey = matchGroupCodePrefix(keyCandidate, jid) || keyCandidate.toLowerCase();
       } else {
-        targetKey = rest.trim().toLowerCase();
+        targetKey = matchGroupCodePrefix(trimmedRest, jid) || trimmedRest.toLowerCase();
       }
 
       if (!g.commands[targetKey]) {
@@ -587,6 +624,7 @@ async function handleMessage(sock, msg) {
       }
 
       if (directUrl) {
+        deleteLocalImage(g.commands[targetKey].imageUrl);
         g.commands[targetKey].imageUrl = directUrl;
         saveData();
         return reply(`✅ Gambar untuk *${g.commands[targetKey].name}* berhasil diset via link!\n\n🔗 URL: ${directUrl}\nKetik *${targetKey}* untuk cek hasilnya.`);
@@ -597,18 +635,18 @@ async function handleMessage(sock, msg) {
         return reply(`⚠️ Silakan reply foto dengan caption *${prefix}setimg ${targetKey}* atau kirim link gambar.`);
       }
 
-      await reply("⏳ Sedang mengupload gambar ke cloud hosting, mohon tunggu sebentar...");
       try {
-        const uploadedUrl = await uploadImageBuffer(imgBuffer, `${targetKey}.jpg`);
-        g.commands[targetKey].imageUrl = uploadedUrl;
+        deleteLocalImage(g.commands[targetKey].imageUrl);
+        const localPath = saveLocalImage(imgBuffer, jid, targetKey);
+        g.commands[targetKey].imageUrl = localPath;
         saveData();
         return reply(
-          `✅ Gambar untuk *${g.commands[targetKey].name}* berhasil diupload & disimpan!\n\n` +
-          `🔗 Cloud URL: ${uploadedUrl}\n` +
+          `✅ Gambar untuk *${g.commands[targetKey].name}* berhasil disimpan secara lokal!\n\n` +
+          `📁 File: \`${localPath}\`\n` +
           `Ketik *${targetKey}* untuk melihat produk beserta gambarnya.`
         );
       } catch (err) {
-        return reply(`❌ Gagal upload gambar:\n_${err.message}_\n\n👉 *Tips:* Upload ke https://postimages.org lalu gunakan *${prefix}setimg ${targetKey} <link>*`);
+        return reply(`❌ Gagal menyimpan gambar:\n_${err.message}_`);
       }
     }
 
@@ -616,6 +654,7 @@ async function handleMessage(sock, msg) {
       const key = matchGroupCodePrefix(rest, jid) || rest.trim().toLowerCase();
       if (g.commands[key]) {
         if (!g.commands[key].imageUrl) return reply(`Produk *${g.commands[key].name}* memang tidak memiliki gambar.`);
+        deleteLocalImage(g.commands[key].imageUrl);
         delete g.commands[key].imageUrl;
         saveData();
         return reply(`🗑️ Gambar pada produk *${g.commands[key].name}* berhasil dihapus.`);
@@ -769,12 +808,24 @@ async function handleMessage(sock, msg) {
     if (cmd === "broadcast" || cmd === "bc") {
       if (!jid.endsWith("@g.us")) return reply("Broadcast hanya bisa dijalankan di dalam grup.");
       if (!rest.trim()) return reply(`Format: *${prefix}broadcast <pesan>*`);
+
+      const BROADCAST_COOLDOWN_MS = 60 * 60 * 1000; // 1 jam cooldown anti-spam WA
+      if (!isSuper && g.lastBroadcastAt) {
+        const elapsed = Date.now() - g.lastBroadcastAt;
+        if (elapsed < BROADCAST_COOLDOWN_MS) {
+          const sisaMenit = Math.ceil((BROADCAST_COOLDOWN_MS - elapsed) / 60000);
+          return reply(`⏳ Cooldown broadcast aktif! Untuk mencegah nomor bot terkena banned WhatsApp, tunggu *${sisaMenit} menit* lagi sebelum broadcast berikutnya.`);
+        }
+      }
+
       try {
         const md      = await sock.groupMetadata(jid);
         const members = md.participants.map((p) => p.id);
         const storeName = g.storeName || "Avez Store";
         const pesan   = `📢 *Broadcast ${storeName}*\n\n${rest.trim()}\n\n_— Admin ${storeName}_`;
-        await sock.sendMessage(jid, { text: pesan, mentions: members });
+        await humanSendMessage(sock, jid, { text: pesan, mentions: members });
+        g.lastBroadcastAt = Date.now();
+        saveData();
         return reply(`✅ Broadcast terkirim ke ${members.length} member grup.`);
       } catch (e) {
         return reply("❌ Gagal broadcast: " + e.message);
@@ -824,18 +875,52 @@ async function handleMessage(sock, msg) {
       : `📦 *${c.name}* belum ada isinya. Coming soon ya! 🩰`;
 
     if (c.imageUrl && c.imageUrl.trim()) {
+      const imgRef = c.imageUrl.trim();
+      const localImgPath = resolveLocalImage(imgRef);
       try {
-        return await sock.sendMessage(jid, {
-          image: { url: c.imageUrl.trim() },
-          caption: productText,
-        });
+        if (localImgPath) {
+          return await humanSendMessage(sock, jid, {
+            image: fs.readFileSync(localImgPath),
+            caption: productText,
+          });
+        }
+        if (imgRef.startsWith("http://") || imgRef.startsWith("https://")) {
+          return await humanSendMessage(sock, jid, {
+            image: { url: imgRef },
+            caption: productText,
+          });
+        }
+        return reply(productText + `\n\n_(File gambar tidak ditemukan: ${imgRef})_`);
       } catch (err) {
         console.log(`⚠️ Gagal kirim gambar untuk ${c.name}:`, err.message);
-        return reply(productText + `\n\n_(Gambar: ${c.imageUrl})_`);
+        return reply(productText + `\n\n_(Gambar: ${imgRef})_`);
       }
     }
 
     return reply(productText);
+  }
+
+  // =========================================================================
+  // 6. AUTO-GREET SAPAAN MEMBER (JIKA AKTIF)
+  // =========================================================================
+  const GREET_WORDS = new Set(["halo", "hallo", "hai", "hi", "p", "pagi", "siang", "sore", "malam", "assalamualaikum", "assalamu'alaikum"]);
+  if (GREET_WORDS.has(lower)) {
+    if (jid.endsWith("@g.us")) {
+      const groupLic = isGroupActive(jid);
+      if (!groupLic.active) return;
+      const autoGreetOn = getGroupToggle(jid, "autoGreet", CONFIG.autoGreet ?? true);
+      if (!autoGreetOn) return;
+    } else if (!(data.toggles?.autoGreet ?? CONFIG.autoGreet ?? true)) {
+      return;
+    }
+
+    ensureGroupData(jid);
+    const storeName = data.groups?.[jid]?.storeName || data.storeName || "AEZ STORE";
+    const sNum = digits(sender);
+    return reply(
+      `Haiii @${sNum}! 👋✨\nSelamat datang di *${storeName}*.\nKetik *list* untuk melihat daftar produk & harga ya! 🛍️`,
+      { mentions: [sender] }
+    );
   }
 }
 

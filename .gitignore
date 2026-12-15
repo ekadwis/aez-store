@@ -1,3 +1,5 @@
 node_modules/
 auth/
 data.json
+data.json.tmp
+settings.json

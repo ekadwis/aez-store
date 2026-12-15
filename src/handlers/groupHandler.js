@@ -1,5 +1,5 @@
 const { ensureGroupData, getGroupToggle, isGroupActive } = require("../data");
-const { digits } = require("../utils/helpers");
+const { digits, humanSendMessage } = require("../utils/helpers");
 const { buildWelcome, buildLeave } = require("../utils/templates");
 
 async function handleGroupParticipantsUpdate(sock, ev) {
@@ -17,7 +17,7 @@ async function handleGroupParticipantsUpdate(sock, ev) {
       if (isWelcomeOn) {
         for (const memberJid of ev.participants) {
           const welcomeMsg = buildWelcome(memberJid, groupJid);
-          await sock.sendMessage(groupJid, {
+          await humanSendMessage(sock, groupJid, {
             text: welcomeMsg,
             mentions: [memberJid],
           });
@@ -32,7 +32,7 @@ async function handleGroupParticipantsUpdate(sock, ev) {
       if (isLeaveOn) {
         for (const memberJid of ev.participants) {
           const leaveMsg = buildLeave(memberJid, groupJid);
-          await sock.sendMessage(groupJid, {
+          await humanSendMessage(sock, groupJid, {
             text: leaveMsg,
             mentions: [memberJid],
           });

@@ -1,3 +1,4 @@
+const { CONFIG } = require("../config");
 const {
   data,
   ensureGroupData,
@@ -6,9 +7,11 @@ const {
   getGroupToggle,
   getGroupSchedule,
 } = require("../data");
-const { digits, nowParts, formatRupiah } = require("./helpers");
+const { digits, normNum, nowParts, formatRupiah } = require("./helpers");
 
-const BOT_WATERMARK = `\n\n⚡ _Powered by AEZ Store Bot • Sewa bot hubungi 082246703900_`;
+const OWNER_DISPLAY = (Array.isArray(CONFIG.ownerNumbers) && CONFIG.ownerNumbers[0]) || "082246703900";
+const OWNER_WA = normNum(OWNER_DISPLAY) || "6282246703900";
+const BOT_WATERMARK = `\n\n⚡ _Powered by AEZ Store Bot • Sewa bot hubungi ${OWNER_DISPLAY}_`;
 
 // ─── Welcome Message ──────────────────────────────────────────────────────────
 const DEFAULT_WELCOME =
@@ -22,7 +25,7 @@ const DEFAULT_WELCOME =
   `\n` +
   `╭────────── 𐙚 𝗖𝗔𝗥𝗔 𝗢𝗥𝗗𝗘𝗥 𐙚 ──────────╮\n` +
   `│ ♡ Mau lihat & beli produk? Ketik LIST\n` +
-  `│ ♡ Mau melakukan pembayaran? Ketik PAY AMI / PAY ZIPPY\n` +
+  `│ ♡ Mau melakukan pembayaran? Ketik QRIS / PAY\n` +
   `│ ♡ Jangan lupa cek catalogue & pricelist\n` +
   `│ ♡ Wajib tanya stok sebelum order\n` +
   `╰────────────────────────────────╯\n` +
@@ -349,6 +352,7 @@ function buildStatus(jid, groupName = "Grup Ini") {
   const schedOn     = getGroupToggle(jid, "autoSchedule", true);
   const dmReplyOn   = data.toggles?.dmReply ?? true;
   const sched       = getGroupSchedule(jid);
+  const hasSheet    = Boolean(g.sheetUrl && g.sheetUrl.trim());
 
   const badge = (b) => (b ? "✅ ON" : "❌ OFF");
 
@@ -388,6 +392,7 @@ function buildStatus(jid, groupName = "Grup Ini") {
     `• Auto Sapaan      : ${badge(autoGreetOn)}\n` +
     `• Auto Schedule    : ${badge(schedOn)}\n` +
     `• Auto-Reply DM    : ${badge(dmReplyOn)}\n` +
+    `• Google Sheet     : ${hasSheet ? "✅ Custom Grup" : "➖ Default / Lokal"}\n` +
     `\n` +
     `━━━ ⏰ *JADWAL BUKA/TUTUP* ━━━\n` +
     `• Auto Buka  : *${sched.open || "Nonaktif"}*\n` +
@@ -406,7 +411,7 @@ function buildUnactivatedNotice() {
     `\n` +
     `⚠️ Bot WhatsApp belum diaktifkan di grup ini.\n\n` +
     `👉 *Untuk Admin Toko:*\n` +
-    `Silakan hubungi *SuperAdmin* (wa.me/6282246703900) untuk mendapatkan kode aktivasi, lalu aktifkan dengan mengetik:\n` +
+    `Silakan hubungi *SuperAdmin* (wa.me/${OWNER_WA}) untuk mendapatkan kode aktivasi, lalu aktifkan dengan mengetik:\n` +
     `*.redeem <kode_lisensi>*\n\n` +
     `_Contoh: .redeem AEZ-FREE-7D-8K91_`
   );
@@ -421,7 +426,39 @@ function buildExpiredNotice(expiredAt) {
     `\n` +
     `⚠️ Masa aktif sewa bot di grup ini telah *KEDALUWARSA / EXPIRED* (berakhir pada ${expStr}).\n\n` +
     `Perintah bot di grup dinonaktifkan sementara.\n` +
-    `👉 Silakan hubungi *SuperAdmin* (wa.me/6282246703900) untuk perpanjang sewa bot, lalu masukkan kode baru:\n` +
+    `👉 Silakan hubungi *SuperAdmin* (wa.me/${OWNER_WA}) untuk perpanjang sewa bot, lalu masukkan kode baru:\n` +
+    `*.redeem <kode_lisensi>*`
+  );
+}
+
+function buildLicenseReminder(type, expiredAt) {
+  const expStr = expiredAt
+    ? new Date(expiredAt).toLocaleDateString("id-ID", {
+        day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit",
+      })
+    : "-";
+
+  if (type === "EXPIRED") {
+    return (
+      `╭────────────୨ৎ────────────╮\n` +
+      `𐙚 𝗕𝗢𝗧 𝗦𝗘𝗗𝗔𝗡𝗚 𝗠𝗔𝗧𝗜 (𝗘𝗫𝗣𝗜𝗥𝗘𝗗) 𐙚\n` +
+      `╰────────────୨ৎ────────────╯\n` +
+      `\n` +
+      `⚠️ Halo Admin & Member, masa sewa bot di grup ini telah *HABIS* sejak *${expStr}*.\n` +
+      `Saat ini bot dalam kondisi *MATI / NONAKTIF* dan tidak bisa merespons perintah katalog maupun transaksi.\n\n` +
+      `👉 Untuk mengaktifkan kembali, Admin toko silakan perpanjang sewa ke *SuperAdmin* (wa.me/${OWNER_WA}) lalu ketik:\n` +
+      `*.redeem <kode_lisensi>*`
+    );
+  }
+
+  const sisaText = type === "H1" ? "*BESOK (1 Hari Lagi)*" : "*3 Hari Lagi*";
+  return (
+    `╭────────────୨ৎ────────────╮\n` +
+    `𐙚 𝗣𝗘𝗡𝗚𝗜𝗡𝗚𝗔𝗧 𝗠𝗔𝗦𝗔 𝗦𝗘𝗪𝗔 𝗕𝗢𝗧 𐙚\n` +
+    `╰────────────୨ৎ────────────╯\n` +
+    `\n` +
+    `⏳ Pemberitahuan: Masa aktif sewa bot di grup ini akan berakhir ${sisaText} (pada *${expStr}*).\n\n` +
+    `Agar bot tidak otomatis mati saat jualan, silakan lakukan perpanjangan sebelum masa aktif habis ke *SuperAdmin* (wa.me/${OWNER_WA}), lalu aktifkan dengan:\n` +
     `*.redeem <kode_lisensi>*`
   );
 }
@@ -535,7 +572,8 @@ function adminHelp(prefix = ".", isSuperAdmin = false) {
     `━━━ 📊 *TRANSAKSI RESELLER* ━━━\n` +
     `• *${prefix}catat <modal> <jual> <produk>* — catat orderan\n` +
     `• *${prefix}rekap* — rekap omset & laba toko hari ini\n` +
-    `• *${prefix}rekap mingguan* / *${prefix}rekap bulanan*\n\n` +
+    `• *${prefix}rekap mingguan* / *${prefix}rekap bulanan*\n` +
+    `• *${prefix}setsheet <url | off>* — atur Google Sheet grup ini\n\n` +
     `━━━ 🚪 *OPERASIONAL GRUP* ━━━\n` +
     `• *${prefix}open* & *${prefix}close* — buka/tutup grup manual\n` +
     `• *${prefix}autoopen 06:00* & *${prefix}autoclose 22:00*\n` +
@@ -580,6 +618,7 @@ module.exports = {
   buildStatus,
   buildUnactivatedNotice,
   buildExpiredNotice,
+  buildLicenseReminder,
   buildMaintenanceNotice,
   buildRedeemSuccess,
   buildListCode,
