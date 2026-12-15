@@ -50,7 +50,7 @@ function startScheduler(sock) {
 
           if (noticeType) {
             try {
-              await humanSendMessage(sock, groupJid, { text: buildLicenseReminder(noticeType, lic.expiredAt) });
+              await humanSendMessage(sock, groupJid, { text: buildLicenseReminder(noticeType, lic.expiredAt) }, { isBroadcast: true });
               g.lastLicenseNoticeDate = dateIso;
               saveData();
               console.log(`🔔 [License-${noticeType}] Pengingat dikirim ke ${groupJid}`);
@@ -74,7 +74,7 @@ function startScheduler(sock) {
           console.log(`⏰ [Auto-Close] Menutup grup ${groupJid} pada jam ${currentHM}`);
           try {
             await sock.groupSettingUpdate(groupJid, "announcement");
-            await humanSendMessage(sock, groupJid, { text: buildClose(groupJid, "Jadwal Tutup Otomatis") });
+            await humanSendMessage(sock, groupJid, { text: buildClose(groupJid, "Jadwal Tutup Otomatis") }, { isBroadcast: true });
           } catch (err) {
             console.log(`⚠️ Gagal auto-close grup ${groupJid}:`, err.message);
           }
@@ -85,7 +85,7 @@ function startScheduler(sock) {
           console.log(`⏰ [Auto-Open] Membuka grup ${groupJid} pada jam ${currentHM}`);
           try {
             await sock.groupSettingUpdate(groupJid, "not_announcement");
-            await humanSendMessage(sock, groupJid, { text: buildOpen(groupJid, "Jadwal Buka Otomatis") });
+            await humanSendMessage(sock, groupJid, { text: buildOpen(groupJid, "Jadwal Buka Otomatis") }, { isBroadcast: true });
           } catch (err) {
             console.log(`⚠️ Gagal auto-open grup ${groupJid}:`, err.message);
           }

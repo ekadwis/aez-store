@@ -6,8 +6,8 @@ const { data, ensureGroupData }   = require("../data");
 
 const ASSETS_DIR = path.join(__dirname, "..", "..", "assets");
 
-// Antrean pengiriman berurutan agar bot tidak menembak banyak pesan sekaligus
-let sendQueue = Promise.resolve();
+// Antrean pengiriman berurutan khusus broadcast/scheduler agar tidak menembak banyak grup sekaligus
+let broadcastQueue = Promise.resolve();
 
 function delayMs(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -18,14 +18,17 @@ function randomDelay(minMs, maxMs) {
 }
 
 /**
- * Mengirim pesan dengan antrean rate-limit, simulasi mengetik, dan jeda acak anti-ban
+ * Mengirim pesan dengan simulasi mengetik dan jeda acak:
+ * - Balasan langsung (default): 0.5–1.2 detik tanpa antrean panjang agar tetap responsif
+ * - Broadcast massal / scheduler (isBroadcast: true): 6–12 detik lewat antrean berurutan
  */
 function humanSendMessage(sock, jid, content, options = {}) {
+  const { isBroadcast = false, minDelayMs, maxDelayMs, ...sendOpts } = options;
+
   const task = async () => {
     if (!sock || !jid) return null;
-    const { isBroadcast = false, minDelayMs, maxDelayMs, ...sendOpts } = options;
-    const min = minDelayMs ?? (isBroadcast ? 6000 : 2500);
-    const max = maxDelayMs ?? (isBroadcast ? 12000 : 5500);
+    const min = minDelayMs ?? (isBroadcast ? 6000 : 500);
+    const max = maxDelayMs ?? (isBroadcast ? 12000 : 1200);
 
     try {
       await sock.sendPresenceUpdate("composing", jid);
@@ -38,9 +41,13 @@ function humanSendMessage(sock, jid, content, options = {}) {
     return sock.sendMessage(jid, content, sendOpts);
   };
 
-  // Jaga agar antrean tetap lanjut walau satu pesan gagal
-  const next = sendQueue.then(task, task);
-  sendQueue = next.catch(() => {});
+  if (!isBroadcast) {
+    return task();
+  }
+
+  // Jaga agar antrean broadcast tetap lanjut walau satu pengiriman gagal
+  const next = broadcastQueue.then(task, task);
+  broadcastQueue = next.catch(() => {});
   return next;
 }
 
